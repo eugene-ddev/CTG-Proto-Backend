@@ -1,5 +1,6 @@
 import { freshArenaProfile, type ArenaProfile } from '@shared/core/arena'
-import { RATING_START } from '@shared/core/rating'
+import { RATING_START, ratingAfter, ratingDeltas } from '@shared/core/rating'
+import type { RivalInfo } from '@shared/core/arena'
 import { RATING_LEADERBOARD } from './constants'
 
 export const ARENA_COLLECTION = 'arena'
@@ -26,18 +27,16 @@ function readStored(nk: nkruntime.Nakama, userId: string): IStoredProfile | null
   return { profile: normalize(JSON.parse(JSON.stringify(found.value)) as Partial<ArenaProfile>), version: found.version }
 }
 
-function writeStored(nk: nkruntime.Nakama, userId: string, profile: ArenaProfile, version: string): void {
-  nk.storageWrite([
-    {
-      collection: ARENA_COLLECTION,
-      key: ARENA_PROFILE_KEY,
-      userId,
-      value: profile as unknown as { [key: string]: unknown },
-      version,
-      permissionRead: 1,
-      permissionWrite: 0,
-    },
-  ])
+function profileWrite(userId: string, profile: ArenaProfile, version: string): nkruntime.StorageWriteRequest {
+  return {
+    collection: ARENA_COLLECTION,
+    key: ARENA_PROFILE_KEY,
+    userId,
+    value: profile as unknown as { [key: string]: unknown },
+    version,
+    permissionRead: 1,
+    permissionWrite: 0,
+  }
 }
 
 function writeLeaderboard(nk: nkruntime.Nakama, userId: string, username: string, profile: ArenaProfile): void {
@@ -67,7 +66,7 @@ export function ensureProfile(
     inbox: legacy && legacy.inbox,
   })
   try {
-    writeStored(nk, userId, profile, '*')
+    nk.storageWrite([profileWrite(userId, profile, '*')])
   } catch (error) {
     return readProfile(nk, userId)
   }
@@ -81,13 +80,45 @@ export function updateProfile(
   username: string,
   change: (profile: ArenaProfile) => ArenaProfile,
 ): ArenaProfile {
+  const next = saveProfile(nk, userId, change)
+  writeLeaderboard(nk, userId, username, next)
+  return next
+}
+
+export function penalizePvpExit(
+  nk: nkruntime.Nakama,
+  logger: nkruntime.Logger,
+  userId: string,
+  username: string,
+  rival: RivalInfo | undefined,
+  writes: nkruntime.StorageWriteRequest[],
+): ArenaProfile {
+  const delta = rival ? ratingDeltas(rival.myRating, rival.rating).lose : ratingDeltas(RATING_START, RATING_START).lose
+  const next = saveProfile(nk, userId, (profile) => ({
+    ...profile,
+    rating: ratingAfter(profile.rating, delta),
+    losses: profile.losses + 1,
+  }), writes)
+  try {
+    writeLeaderboard(nk, userId, username, next)
+  } catch (error) {
+    logger.error(`[pvp] Exit penalty saved, leaderboard update failed user=${userId}: ${(error as Error).message}`)
+  }
+  return next
+}
+
+function saveProfile(
+  nk: nkruntime.Nakama,
+  userId: string,
+  change: (profile: ArenaProfile) => ArenaProfile,
+  writes: nkruntime.StorageWriteRequest[] = [],
+): ArenaProfile {
   let lastError = ''
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     const stored = readStored(nk, userId)
     const next = change(stored ? stored.profile : freshArenaProfile())
     try {
-      writeStored(nk, userId, next, stored ? stored.version : '*')
-      writeLeaderboard(nk, userId, username, next)
+      nk.storageWrite([profileWrite(userId, next, stored ? stored.version : '*'), ...writes])
       return next
     } catch (error) {
       lastError = (error as Error).message

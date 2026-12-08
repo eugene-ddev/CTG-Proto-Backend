@@ -4,7 +4,8 @@
 Устроен по примеру `CTG-Backend`, но правила игры не пишутся заново: сервер исполняет ту же логику, что и клиент
 (`src/shared` — копия `CTG-Proto/src/core` и `src/data`), и сам считает бои.
 
-План и статус по этапам — `docs/network.md`. Все доки по игре (механики, баланс, TODO, идеи, планы этапов) — в `docs/`.
+В `docs/` лежат игровые механики, баланс и идеи. По этапам и решениям см. [сетевую документацию](docs/network.md).
+Задачи ведём в [общем TODO проекта](docs/TODO.md).
 
 ## Запуск
 
@@ -72,7 +73,6 @@ bash deploy/github-env.sh root@<сервер>      # нужен gh: https://cli.
 | --- | --- | --- |
 | `SSH_HOST`, `SSH_PRIVATE_KEY` | секрет | доступ к серверу (`SSH_USER`, `SSH_PORT` — если не root и не 22); то же — в `CTG-Proto` |
 | `DOMAIN`, `GAME_PATH` | переменная | домен и папка игры (`/ctg`) |
-| `CTG_DEBUG` | переменная | `true` — debug-действия и сброс игрока у всех |
 | `CONSOLE_USER` | переменная | логин консоли Nakama |
 | `CONSOLE_PASSWORD` | секрет | пароль консоли Nakama |
 | `SERVER_KEY`, `HTTP_KEY`, `SESSION_KEY`, `REFRESH_KEY`, `CONSOLE_SIGNING_KEY` | секрет | ключи Nakama — по желанию; смена `SESSION_KEY` разлогинит всех |
@@ -117,7 +117,7 @@ bash deploy/github-env.sh root@<сервер>      # нужен gh: https://cli.
 | На сервере (если зайти) | |
 | --- | --- |
 | `bash deploy/pull.sh` | выкладка вручную |
-| `bash deploy/setup.sh [домен] [--debug \| --no-debug]` | сменить домен или отладку (GitHub при следующей выкладке перезапишет, если там задано) |
+| `bash deploy/setup.sh [домен]` | сменить домен (GitHub при следующей выкладке перезапишет, если там задано) |
 | `bash deploy/backup.sh` | дамп базы; по расписанию — каждый день в 04:17 в `/opt/ctg/backups`, хранится 14 |
 | `docker compose --env-file /opt/ctg/.env -f docker-compose.prod.yml logs -f nakama` | логи |
 
@@ -156,7 +156,7 @@ npm run check-core   # проверить, что src/shared совпадает 
 | RPC | Вход | Выход |
 | --- | --- | --- |
 | `system/ping` | `{ selfTest?: boolean, seed?: number, db?: boolean }` | `{ server, protocol, shared: { proto, digest }, time, selfTest?, db? }` — `selfTest` считает бой двух ботов по seed; `db` — `true` или текст ошибки базы |
-| `player/read` | `{}` | `{ state, rev, serverTime, server, protocol, shared, debug, arena }` — состояние игрока; нет записи — создаётся стартовое. При чтении: бой, прерванный перезагрузкой, засчитывается поражением; кубы чинятся по часам сервера |
+| `player/read` | `{}` | `{ state, rev, serverTime, server, protocol, shared, debug, devTools, arena }` — состояние игрока и флаги панели. При отсутствии записи создаётся стартовое состояние. При чтении: бой, прерванный перезагрузкой, засчитывается поражением; кубы чинятся по часам сервера |
 | `player/act` | `{ rev, actions: [{ name, args, now, seed }] }` | `{ ok: true, rev, hash, state?, arena? }` — действия исполнены (`hash` — отпечаток состояния для сверки); `{ ok: false, reason: 'rejected' \| 'conflict', state, rev, action? }` — действие отклонено или ревизия устарела, клиент берёт состояние сервера. Пачка исполняется целиком или не исполняется вовсе |
 | `player/reset` | `{}` | как `player/read` — сброс к стартовому состоянию; только в режиме отладки |
 | `arena/opponents` | `{}` | `{ me: { rating, wins, losses, inbox }, opponents: [{ userId, name, rating, wins, losses, winDelta, loseDelta, snapshot }] }` — до 30 игроков с бойцом, ближайшие по рейтингу; `winDelta` / `loseDelta` — изменение рейтинга вызывающего |
@@ -166,6 +166,27 @@ npm run check-core   # проверить, что src/shared совпадает 
 
 Хук `AfterAuthenticateDevice` (`src/hooks/initPlayer.ts`) создаёт игроку стартовое состояние при первом входе.
 
+## Служебные флаги игрока
+
+В консоли Nakama открой **Players → игрок → Account → Metadata**. Сервер записывает поле `devTools`
+при первом входе. У существующих игроков при следующем входе дополняются отсутствующие флаги.
+У нового игрока Metadata выглядит так:
+
+```json
+{
+  "devTools": {
+    "uiKit": false,
+    "models": false,
+    "battleTest": false,
+    "debug": false
+  }
+}
+```
+
+Установи нужные флаги в `true`, чтобы показать соответствующие кнопки. Для отключения верни `false`.
+Клиент получает настройки при входе. После сохранения Metadata игроку нужно обновить страницу.
+`debug` также разрешает серверные действия `debug*` и вызов `player/reset`. Сервер проверяет флаг при каждом таком запросе.
+
 ## Действия
 
 Список действий и их исполнение — `src/shared/core/actions.ts` (из прототипа): `applyAction(state, name, args, { now, seed })`.
@@ -173,7 +194,6 @@ npm run check-core   # проверить, что src/shared совпадает 
 
 - `now` — время действия от клиента; принимается, если отличается от часов сервера не больше чем на 10 с, иначе
   берётся время сервера. `seed` — случайное зерно действия.
-- Действия `debug*` и `player/reset` исполняются только в режиме отладки: `runtime.env: CTG_DEBUG=true` в `local.yml`.
 - Действия `startRun` и `startFight` (`isServerSeeded`) получают зерно от сервера, а не от клиента; в ответе на
   такую пачку есть `state` — клиент берёт его целиком. Так нельзя перебирать противника или зерно боя.
 - Бой серии: `finishFight` принимает только ввод игрока (артефакты, ход сдачи); бой пересчитывается на сервере

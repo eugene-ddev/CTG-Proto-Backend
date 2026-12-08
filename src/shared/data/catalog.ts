@@ -6,12 +6,13 @@ import opponentsJson from './config/opponents.json';
 import resourcesJson from './config/resources.json';
 import combatJson from './config/combat.json';
 import arenaJson from './config/arena.json';
-import type { BlockGeometry, Blueprint, BlueprintKind, EffectDef, EffectId, Item, ItemBlueprint, ItemModel, OpponentsConfig, StartConfig, CombatConfig, ArenaConfig, WeaponPerk } from './types';
+import { ARTIFACT_BLUEPRINTS, ARTIFACT_ITEMS, ARTIFACT_MANA_COST } from './artifacts';
+import type { Ability, ArtifactSettings, BlockGeometry, Blueprint, BlueprintKind, EffectDef, EffectId, EquipmentItem, Item, ItemBlueprint, ItemModel, OpponentsConfig, StartConfig, CombatConfig, ArenaConfig, WeaponPerk } from './types';
 
 // Конфиги генерирует tools/build-config.py из выгрузки Unity.
-export const BLUEPRINTS = blueprintsJson as Blueprint[];
-// ресурсы (кубы, осколки, точильный камень, пергамент) — свой конфиг, build-config.py его не трогает
-export const ITEMS = [...(itemsJson as Item[]), ...(resourcesJson as Item[])];
+export const BLUEPRINTS: Blueprint[] = [...(blueprintsJson as Blueprint[]), ...ARTIFACT_BLUEPRINTS];
+// ресурсы — отдельный конфиг, build-config.py его не трогает
+export const ITEMS = [...(itemsJson as Item[]), ...ARTIFACT_ITEMS, ...(resourcesJson as Item[])];
 export const EFFECTS = effectsJson as Record<EffectId, EffectDef>;
 export const START = startJson as StartConfig;
 /** Генерация ботов арены — правится руками, build-config.py её не трогает. */
@@ -57,14 +58,20 @@ export const BLUEPRINT_KIND_LABEL: Record<BlueprintKind, string> = {
   potion: 'Зелья',
 };
 
-/** Свойства уровня оружия (этап 8): ур. 1 — ничего, ур. 2–3 — из combat.json → weaponLevels.perks. */
+/** Свойства уровня оружия из combat.json, включая базовую схему первого уровня. */
 export function weaponPerk(item: { id: string; itemLevel: number } | null | undefined): WeaponPerk {
   if (!item) return {};
   const lvl = Math.min(item.itemLevel, COMBAT.weaponLevels.max);
-  return lvl >= 2 ? COMBAT.weaponLevels.perks[item.id]?.[lvl - 2] ?? {} : {};
+  return COMBAT.weaponLevels.perks[item.id]?.[lvl - 1] ?? {};
 }
 
-/** Удар оружия с учётом свойства уровня: сколько ударов за ход и множитель урона одного удара (кинжал ур. 2–3: три удара слабее). */
+export function equipmentAbility(item: EquipmentItem, trigger: ArtifactSettings['trigger'] = 'first'): Ability {
+  if (item.artifact) return { ...item.ability, manaCost: ARTIFACT_MANA_COST[trigger] };
+  const staminaCost = weaponPerk(item).staminaCost;
+  return staminaCost === undefined ? item.ability : { ...item.ability, staminaCost };
+}
+
+/** Число ударов за ход и множитель урона одного удара с учётом свойств уровня оружия. */
 export function weaponStrike(item: { id: string; itemLevel: number; ability: { hits?: number } }): { hits: number; multiplier: number } {
   const perk = weaponPerk(item);
   return { hits: Math.max(1, perk.hits ?? item.ability.hits ?? 1), multiplier: perk.damageMultiplier ?? 1 };
@@ -88,15 +95,17 @@ const modelByItem = new Map<string, ItemModel>(
 );
 /** Модели уровней 2 и 3 по предмету. */
 const levelBlocksByItem = new Map<string, BlockGeometry[][]>(
-  BLUEPRINTS.filter((b): b is ItemBlueprint => b.kind === 'weapon' && 'levelBlocks' in b && !!b.levelBlocks).map((b) => [b.itemId, b.levelBlocks!]),
+  BLUEPRINTS.flatMap((b) => 'levelBlocks' in b && b.levelBlocks ? [[b.itemId, b.levelBlocks]] : []),
 );
 const leveledModels = new Map<string, ItemModel>();
-/** Модель предмета; у оружия — своя на каждом уровне (обычное, улучшенное, сияющее). */
+/** Модель предмета с геометрией его уровня. */
 export function itemModel(itemId: string | undefined | null, level = 1): ItemModel | null {
   const base = itemId ? modelByItem.get(itemId) ?? null : null;
-  if (!base || !itemId || base.kind !== 'weapon' || level <= 1) return base;
-  const key = `${itemId}:${Math.min(level, 3)}`;
+  const levels = itemId ? levelBlocksByItem.get(itemId) : undefined;
+  if (!base || !levels?.length || level <= 1) return base;
+  const index = Math.min(level - 2, levels.length - 1);
+  const key = `${itemId}:${index}`;
   let model = leveledModels.get(key);
-  if (!model) leveledModels.set(key, (model = { ...base, blocks: levelBlocksByItem.get(itemId)?.[Math.min(level, 3) - 2] ?? base.blocks }));
+  if (!model) leveledModels.set(key, (model = { ...base, blocks: levels[index] ?? base.blocks }));
   return model;
 }

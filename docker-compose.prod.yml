@@ -34,7 +34,6 @@ services:
       - CONSOLE_USER=${CONSOLE_USER:-admin}
       - CONSOLE_PASSWORD=${CONSOLE_PASSWORD:?нет CONSOLE_PASSWORD в .env}
       - CONSOLE_SIGNING_KEY=${CONSOLE_SIGNING_KEY:?нет CONSOLE_SIGNING_KEY в .env}
-      - CTG_DEBUG=${CTG_DEBUG:-false}
     # без -x: команда с секретами не должна попадать в лог
     entrypoint:
       - "/bin/sh"
@@ -50,7 +49,6 @@ services:
         --console.username "$$CONSOLE_USER"
         --console.password "$$CONSOLE_PASSWORD"
         --console.signing_key "$$CONSOLE_SIGNING_KEY"
-        --runtime.env "CTG_DEBUG=$$CTG_DEBUG"
     healthcheck:
       test: ["CMD", "/nakama/nakama", "healthcheck"]
       interval: 10s

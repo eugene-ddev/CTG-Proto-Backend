@@ -1,7 +1,8 @@
-import type { ArenaProfile } from '@shared/core/arena'
-import { withPublished } from '../Arena/publish'
+import type { ArenaProfile, ArenaRun } from '@shared/core/arena'
+import { preparePublication } from '../Arena/publish'
+import { penalizePvpExit } from '../Arena/profile'
 import { settlePvp } from '../Arena/settlePvp'
-import { writePlayer } from './storage'
+import { playerWrite } from './storage'
 import type { IPlayerRecord } from './types'
 
 export interface ICommitResult {
@@ -16,11 +17,15 @@ export function commitPlayer(
   username: string,
   record: IPlayerRecord,
   version: string,
+  pvpExit?: ArenaRun,
 ): ICommitResult {
   const pending = record.state.pvpPending
   const settle = pending && pending.id !== record.pvpDone ? pending : null
-  const next = withPublished(nk, userId, settle ? { ...record, pvpDone: settle.id } : record)
-  writePlayer(nk, userId, next, version)
+  const { record: next, write } = preparePublication(userId, settle ? { ...record, pvpDone: settle.id } : record)
+  const writes = [playerWrite(userId, next, version)]
+  if (write) writes.push(write)
+  if (pvpExit) return { record: next, arena: penalizePvpExit(nk, logger, userId, username, pvpExit.opp?.player, writes) }
+  nk.storageWrite(writes)
   if (!settle) return { record: next }
   try {
     return { record: next, arena: settlePvp(nk, logger, userId, username, settle) }

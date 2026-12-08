@@ -1,5 +1,5 @@
 import { ARENA } from '@shared/data/catalog'
-import { rollSeriesReward, type ArenaProfile, type InboxEntry, type PvpPending } from '@shared/core/arena'
+import { rollArenaReward, type ArenaProfile, type InboxEntry, type PvpPending } from '@shared/core/arena'
 import { ratingAfter } from '@shared/core/rating'
 import { updateProfile } from './profile'
 
@@ -27,10 +27,7 @@ export function settlePvp(
   const defenderWon = !pending.win
   const entry: InboxEntry = { at: Date.now(), attacker: attackerName, won: defenderWon, ratingDelta: -pending.delta }
   if (defenderWon && ARENA.defenseReward) {
-    entry.reward = rollSeriesReward(pending.seed ^ 0x0def, {
-      ...ARENA,
-      reward: { cubes: ARENA.defenseReward.cubes, drops: ARENA.reward.drops },
-    })
+    entry.reward = rollArenaReward(pending.seed ^ 0x0def, ARENA.defenseReward.cubes, 1)
   }
   updateProfile(nk, pending.opponentId, users[0].username, (profile) => ({
     ...profile,

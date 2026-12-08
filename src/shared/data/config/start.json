@@ -1,17 +1,16 @@
 {
- "cubes": 1500,
+ "cubes": 1000,
  "unlockAllBlueprints": false,
  "blueprints": [
   "bp-waran",
   "bp-sword"
  ],
- "inventory": [],
- "allItems": true,
- "allItemsCounts": {
-  "whetstone": 10,
-  "parchment": 10,
-  "jewelerKit": 10,
-  "alchemistKit": 10,
-  "leatherworkerKit": 10
- }
+ "inventory": [
+  {
+   "itemId": "parchment",
+   "count": 2
+  }
+ ],
+ "allItems": false,
+ "allItemsCounts": {}
 }

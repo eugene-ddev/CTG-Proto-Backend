@@ -2,15 +2,16 @@
 //   ArenaBattleProcessor (очерёдность ходов, лимит), Character (BeginTurn, TakeDamage),
 //   Abilities (AutoUse, кулдауны, TryUseSlot), AttackAbility (урон, крит), Stats (регенерация,
 //   крит/уворот, −1 за разбитый куб), Block/Durability, Effects (горение/яд/щит, обновление длительности при повторе).
-// Раскопка (этап 3): бить можно только передний живой куб столбика (перёд модели — +Z); какой столбик копать —
-// по приоритету стат атакующего (targetBlock). Куда идёт урон сверх прочности — схема оружия (этап 4, applyOverflow).
+// Фокус атаки выбирает столбик и основной куб. Схема оружия определяет досягаемость и куда идёт остаток урона.
 // Отличия от клиента (docs/battle-rework.md, этап 1): урон удара фиксированный (без разброса min–max);
 // крит, уворот и распространение горения — марбл-бэги (core/bag.ts), а не чистый рандом.
 // Порядок шариков в мешках — от seed-а: один seed и одни входные данные дают один исход.
-import { COMBAT, EFFECTS, getBlueprint, weaponPerk } from '../data/catalog';
-import { STATS, type Ability, type CharacterBlueprint, type EffectId, type EquipmentItem, type Stat, type Vec3, type WeaponPattern, type WeaponPerk } from '../data/types';
-import { DAMAGE_LEVEL, armorAbsorb, characterStats, critChance, damageCondition, damageScaling, dodgeChance } from './character';
+import { COMBAT, EFFECTS, equipmentAbility, getBlueprint, weaponPerk } from '../data/catalog';
+import { artifactCharges, artifactRadius, artifactTargetLimit } from '../data/artifacts';
+import { STATS, type Ability, type ArtifactEffect, type ArtifactSettings, type CharacterBlueprint, type EffectId, type EquipmentItem, type Stat, type Vec3, type WeaponPattern, type WeaponPerk } from '../data/types';
+import { DAMAGE_LEVEL, armorAbsorb, artifactSettingsOf, characterStats, critChance, damageCondition, damageScaling, dodgeChance } from './character';
 import { createRng, type Rng } from './rng';
+import { bypassFor, chainDepth, spreadCells } from './spread';
 import { createBag, drawBag, type MarbleBag } from './bag';
 
 export const MAX_TURNS = 200;
@@ -21,7 +22,6 @@ export const CRIT_MULTIPLIER = 2;
 export const STAMINA_REGEN = 2;
 /** Пороги стат (config/combat.json → statThresholds, battle-rework этап 2). */
 export const THRESHOLDS = COMBAT.statThresholds;
-export const MANA_REGEN = 2;
 /** Порядок по умолчанию, в котором бьются блоки противника (InitialTargetBlocksDistribution). */
 export const DEFAULT_TARGET: Stat[] = ['Armor', 'Strength', 'Dexterity', 'Stamina', 'Intelligence', 'Luck'];
 
@@ -41,8 +41,6 @@ export interface BattleBlock {
   hp: number;
   maxHp: number;
   alive: boolean;
-  /** Соседи через грань (до 6). В клиенте BlockUtility.GetTouchingBlocksPositions берёт все 26 — здесь сужено ради баланса горения (0.0.105). */
-  neighbours: number[];
 }
 
 export interface BattleSlot {
@@ -53,6 +51,14 @@ export interface BattleSlot {
   ability: Ability | null;
   /** Осталось своих ходов до готовности. 0 — готова. */
   cooldown: number;
+  artifact?: {
+    effect: ArtifactEffect;
+    settings: ArtifactSettings;
+    threshold: number;
+    charges: number;
+    spent: boolean;
+    remaining: number;
+  };
 }
 
 export interface ActiveEffect {
@@ -61,17 +67,17 @@ export interface ActiveEffect {
   block: number | null;
   remaining: number;
   sinceLast: number;
+  durabilityBefore?: { maxHp: number; hpReduction: number };
 }
 
-/** Какую долю очка статы куб сейчас не даёт: 1 — разбит или заморожен, 1 − statMultiplier — отравлен, 0 — цел. */
+/** Какую долю очка статы куб сейчас не даёт: 1 — разбит, 1 − statMultiplier — отравлен, 0 — цел. */
 function statLoss(f: Fighter, index: number): number {
   if (!f.blocks[index].alive) return 1;
   let loss = 0;
   for (const e of f.effects) {
     if (e.block !== index) continue;
     const def = EFFECTS[e.id];
-    if (def.statDisabled) loss = 1;
-    else if (def.statMultiplier !== undefined) loss = Math.max(loss, 1 - def.statMultiplier);
+    if (def.statMultiplier !== undefined) loss = Math.max(loss, 1 - def.statMultiplier);
   }
   return loss;
 }
@@ -100,34 +106,43 @@ export interface Fighter {
    * Столбики упорядочены по X, затем по Y — это и есть фиксированный порядок при равенстве.
    */
   columns: number[][];
-  /** Столбик каждого блока (индекс в columns) и столбик по ключу «x,y» — для схем удара. */
+  /** Столбик каждого блока и индекс куба по координатам «x,y,z» — для схем удара. */
   colOf: number[];
-  colAt: Map<string, number>;
+  blockAt: Map<string, number>;
   /** Кубов каждой статы в чертеже бойца и сколько из них разбито (с учётом разбитых до боя). */
   cubeTotals: Record<Stat, number>;
   cubeBroken: Record<Stat, number>;
-  /** Сколько очка статы уже снято за каждый куб (разбит — 1, отравлен — доля, заморожен — 1). */
+  /** Сколько очка статы уже снято за каждый куб (разбит — 1, отравлен — доля). */
   statLost: number[];
   /** Статы, отключённые порогом (в порядке отключения). */
   disabled: Stat[];
-  /** Марбл-бэги бойца: крит (его удары), уворот (удары по нему), распространение горения по нему, оглушение (его удары). */
-  bags: Record<'crit' | 'dodge' | 'burnSpread' | 'stun', MarbleBag>;
+  /** Марбл-бэги бойца: крит и оглушение (его удары), уворот (удары по нему). */
+  bags: Record<'crit' | 'dodge' | 'stun', MarbleBag>;
   /** Оглушён: пропускает свой следующий ход (булава ур. 2–3, этап 8). */
   stunned: boolean;
   aliveBlocks: number;
+  revivalHp: number;
 }
+
+type DamageSource = 'attack' | 'reflect' | EffectId;
+type SkipReason = 'blocked' | 'stamina' | 'mana' | 'cooldown' | 'nothing' | 'stunned';
 
 export type BattleEvent =
   | { t: 'turn'; turn: number; side: Side }
   | { t: 'attack'; side: Side; slot: number; weapon: string; block: number; damage: number; crit: boolean; outcome: 'hit' | 'evade' | 'shield'; absorbed: number }
-  | { t: 'damage'; side: Side; block: number; damage: number; spread: boolean; source: 'attack' | EffectId }
+  | { t: 'damage'; side: Side; block: number; damage: number; spread: boolean; source: DamageSource; boost?: number }
   | { t: 'break'; side: Side; block: number; stat: Stat }
+  | { t: 'heal'; side: Side; block: number; hp: number; restored: boolean }
   | { t: 'disable'; side: Side; stat: Stat }
+  | { t: 'enable'; side: Side; stat: Stat }
   | { t: 'stun'; side: Side }
-  | { t: 'effect'; side: Side; effect: EffectId; block: number | null; refreshed: boolean }
+  | { t: 'effect'; side: Side; effect: EffectId; block: number | null; refreshed: boolean; source?: 'artifact' }
   | { t: 'expire'; side: Side; effect: EffectId; block: number | null }
-  | { t: 'artifact'; side: Side; slot: number; item: string }
-  | { t: 'skip'; side: Side; reason: 'blocked' | 'stamina' | 'cooldown' | 'nothing' | 'stunned' }
+  | { t: 'artifact'; side: Side; slot: number; item: string; area?: { center: number; radius: number; cubes: number } }
+  | { t: 'artifactCharge'; side: Side; slot: number; remaining: number }
+  | { t: 'artifactExpire'; side: Side; slot: number; item: string }
+  | { t: 'artifactTransfer'; kind: 'lifesteal' | 'reflect'; from: Side; fromBlock: number; toBlock: number }
+  | { t: 'skip'; side: Side; reason: SkipReason }
   | { t: 'end'; winner: Side; reason: 'death' | 'turns' };
 
 export interface BattleState {
@@ -152,6 +167,7 @@ export interface FighterInput {
   /** Предметы по слотам чертежа (null — пусто). */
   equipment: ReadonlyArray<EquipmentItem | null>;
   target?: readonly Stat[];
+  artifactSettings?: Partial<Record<number, ArtifactSettings>>;
 }
 
 const key = (p: Vec3) => p.map((v) => Math.round(v)).join(',');
@@ -162,26 +178,15 @@ export function createFighter(side: Side, input: FighterInput): Fighter {
   const st = characterStats(bp, input.blockStats, [...broken]);
   const byPos = new Map(bp.blocks.map((b, i) => [key(b.pos), i]));
   const blocks: BattleBlock[] = bp.blocks.map((b, i) => {
-    // соседи через грань (6 направлений) — на них перекидывается горение
-    const neighbours: number[] = [];
-    for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
-      const j = byPos.get(key([b.pos[0] + x, b.pos[1] + y, b.pos[2] + z]));
-      if (j !== undefined) neighbours.push(j);
-    }
     const alive = !broken.has(i);
-    return { index: i, stat: input.blockStats[i], pos: b.pos, hp: alive ? BLOCK_DURABILITY : 0, maxHp: BLOCK_DURABILITY, alive, neighbours };
+    return { index: i, stat: input.blockStats[i], pos: b.pos, hp: alive ? BLOCK_DURABILITY : 0, maxHp: BLOCK_DURABILITY, alive };
   });
-  // кулак — только без оружия в руках и одной рукой (обе руки бьют за ход, 0.0.54: иначе пустая рука добивала бы кулаком)
-  const handIdx = bp.slots.map((s, i) => (s.type === 'Hand' ? i : -1)).filter((i) => i >= 0);
-  const fistAt = handIdx.some((i) => input.equipment[i]) ? -1 : handIdx[0] ?? -1;
-  const slots: BattleSlot[] = bp.slots
-    .filter((s) => s.type === 'Hand' || s.type === 'Artifact')
-    .map((s) => {
-      const i = bp.slots.indexOf(s);
-      const item = input.equipment[i] ?? null;
-      const ability = item ? item.ability : i === fistAt ? FIST : null;
-      return { type: s.type as 'Hand' | 'Artifact', isLeftHand: s.isLeftHand, item, ability, cooldown: 0 };
-    });
+  const cubeTotals = Object.fromEntries(STATS.map((s) => [s, 0])) as Record<Stat, number>;
+  const cubeBroken = { ...cubeTotals };
+  blocks.forEach((blk) => {
+    cubeTotals[blk.stat]++;
+    if (!blk.alive) cubeBroken[blk.stat]++;
+  });
   // столбики вдоль +Z: ключ — (x, y), внутри — от переднего (больший z) к заднему
   const byColumn = new Map<string, number[]>();
   blocks.forEach((blk) => {
@@ -189,20 +194,31 @@ export function createFighter(side: Side, input: FighterInput): Fighter {
     if (!byColumn.has(k)) byColumn.set(k, []);
     byColumn.get(k)!.push(blk.index);
   });
+  // Кулак используется одной рукой, если оружия нет в обеих.
+  const handIdx = bp.slots.map((s, i) => (s.type === 'Hand' ? i : -1)).filter((i) => i >= 0);
+  const fistAt = handIdx.some((i) => input.equipment[i]) ? -1 : handIdx[0] ?? -1;
+  const slots = bp.slots.flatMap((s, i): BattleSlot[] => {
+    if (s.type !== 'Hand' && s.type !== 'Artifact') return [];
+    const item = input.equipment[i] ?? null;
+    const effect = s.type === 'Artifact' ? item?.artifact : undefined;
+    const settings = effect ? artifactSettingsOf(input, i) : undefined;
+    const ability = item ? equipmentAbility(item, settings?.trigger) : i === fistAt ? FIST : null;
+    const slot: BattleSlot = { type: s.type, isLeftHand: s.isLeftHand, item, ability, cooldown: 0 };
+    if (item && effect && settings) {
+      const total = cubeTotals[settings.stat];
+      const broken = cubeBroken[settings.stat];
+      const threshold = settings.trigger === 'first' ? 1 : settings.trigger === 'half' ? Math.ceil(total / 2) : total;
+      slot.artifact = { effect, settings, threshold, charges: artifactCharges(effect.kind, item.itemLevel), spent: broken >= threshold, remaining: 0 };
+    }
+    return [slot];
+  });
   const sortedCols = [...byColumn.entries()].sort(([a], [b]) => {
     const [ax, ay] = a.split(',').map(Number), [bx, by] = b.split(',').map(Number);
     return ax - bx || ay - by;
   });
   const columns = sortedCols.map(([, idx]) => idx.sort((i, j) => blocks[j].pos[2] - blocks[i].pos[2]));
-  const colAt = new Map(sortedCols.map(([k], c) => [k, c]));
   const colOf: number[] = [];
   columns.forEach((col, c) => col.forEach((i) => (colOf[i] = c)));
-  const cubeTotals = Object.fromEntries(STATS.map((s) => [s, 0])) as Record<Stat, number>;
-  const cubeBroken = { ...cubeTotals };
-  blocks.forEach((blk) => {
-    cubeTotals[blk.stat]++;
-    if (!blk.alive) cubeBroken[blk.stat]++;
-  });
   return {
     side,
     name: input.name,
@@ -220,16 +236,17 @@ export function createFighter(side: Side, input: FighterInput): Fighter {
     effects: [],
     columns,
     colOf,
-    colAt,
+    blockAt: byPos,
     cubeTotals,
     cubeBroken,
     statLost: blocks.map((blk) => (blk.alive ? 0 : 1)),
     // разбитые до боя кубы тоже считаются: вышел покалеченным — стата может быть отключена с первого хода;
     // стата без единого куба в сборке отключена с самого начала — иначе силовое оружие без кубов Силы било бы без штрафа
     disabled: THRESHOLDS.stats.filter((s) => cubeTotals[s] === 0 || overThreshold(cubeBroken[s], cubeTotals[s])),
-    bags: { crit: createBag(COMBAT.bagSize), dodge: createBag(COMBAT.bagSize), burnSpread: createBag(COMBAT.bagSize), stun: createBag(COMBAT.bagSize) },
+    bags: { crit: createBag(COMBAT.bagSize), dodge: createBag(COMBAT.bagSize), stun: createBag(COMBAT.bagSize) },
     stunned: false,
     aliveBlocks: blocks.filter((b) => b.alive).length,
+    revivalHp: 0,
   };
 }
 
@@ -241,12 +258,12 @@ export function normalizeTarget(source?: readonly Stat[]): Stat[] {
   return out;
 }
 
-export function createBattle(seed: number, player: FighterInput, enemy: FighterInput): BattleState {
+export function createBattle(seed: number, player: FighterInput, enemy: FighterInput, firstTurn: Side = 'player'): BattleState {
   return {
     seed,
     rng: createRng(seed),
     turn: 0,
-    next: 'player', // PlayerMovesFirst
+    next: firstTurn,
     player: createFighter('player', player),
     enemy: createFighter('enemy', enemy),
     over: null,
@@ -304,7 +321,7 @@ const roll = (b: BattleState, chance: number, f: Fighter, bag: keyof Fighter['ba
 
 /**
  * Привести стату к состоянию куба: разбитый снимает 1 очко своей статы, отравленный — долю (statMultiplier),
- * замороженный — всё очко на время эффекта; эффект прошёл — очко возвращается. Макс. стамина/мана — так же,
+ * после окончания яда доля возвращается. Макс. стамина/мана — так же,
  * текущая — не выше максимума.
  */
 function syncStat(f: Fighter, index: number) {
@@ -329,12 +346,12 @@ function syncStat(f: Fighter, index: number) {
  * Урон в прочность блока. Возвращает остаток сверх прочности — куда он идёт, решает вызывающий
  * (удар — в следующий куб раскопки; эффекты — пропадает). В клиенте остаток делится между соседями.
  */
-export function damageBlock(b: BattleState, f: Fighter, index: number, value: number, source: 'attack' | EffectId, spread = false): number {
+export function damageBlock(b: BattleState, f: Fighter, index: number, value: number, source: DamageSource, spread = false, boost = 1): number {
   const blk = f.blocks[index];
-  if (!blk.alive || value <= 0) return 0;
+  if (!blk.alive || value <= 0 || (source === 'attack' && hasCubeShield(f, blk.stat))) return 0;
   const taken = Math.min(value, blk.hp);
   blk.hp = Math.max(blk.hp - value, 0);
-  b.log.push({ t: 'damage', side: f.side, block: index, damage: value, spread, source });
+  b.log.push({ t: 'damage', side: f.side, block: index, damage: source === 'reflect' ? taken : value, spread, source, ...(boost > 1 ? { boost } : {}) });
   if (blk.hp <= 0) {
     blk.alive = false;
     f.aliveBlocks--;
@@ -348,86 +365,244 @@ export function damageBlock(b: BattleState, f: Fighter, index: number, value: nu
 
 const hasShield = (f: Fighter) => f.effects.some((e) => e.id === 'shield');
 
+function hasCubeShield(f: Fighter, stat: Stat): boolean {
+  return activeArtifactSlot(f, 'shield', stat) >= 0;
+}
+
+/** При совпадении эффектов работает самый сильный из заряженных артефактов. */
+function activeArtifactSlot(f: Fighter, kind: Exclude<ArtifactEffect['kind'], 'inflict'>, stat?: Stat): number {
+  let slot = -1;
+  let strength = 0;
+  for (const [i, { artifact }] of f.slots.entries()) {
+    if (!artifact || artifact.remaining <= 0 || artifact.effect.kind !== kind || (stat !== undefined && artifact.settings.stat !== stat)) continue;
+    const effect = artifact.effect;
+    const value = 'fraction' in effect ? effect.fraction : effect.kind === 'damageBoost' ? effect.multiplier : 1;
+    if (value > strength) {
+      slot = i;
+      strength = value;
+    }
+  }
+  return slot;
+}
+
+function spendArtifactCharge(b: BattleState, owner: Fighter, slot: number) {
+  const { artifact, item } = owner.slots[slot];
+  if (!artifact || !item || artifact.remaining <= 0) return;
+  artifact.remaining--;
+  if (artifact.remaining === 0) b.log.push({ t: 'artifactExpire', side: owner.side, slot, item: item.name });
+  else b.log.push({ t: 'artifactCharge', side: owner.side, slot, remaining: artifact.remaining });
+}
+
+function distanceSquared([x, y, z]: Vec3, [bx, by, bz]: Vec3): number {
+  return (bx - x) ** 2 + (by - y) ** 2 + (bz - z) ** 2;
+}
+
+function elementalArea(owner: Fighter, enemy: Fighter, level: number) {
+  const focus = targetBlock(owner, enemy);
+  if (focus === null) return null;
+  const attackTargets = new Set([focus]);
+  for (const slot of owner.slots) {
+    if (slot.type !== 'Hand' || !slot.ability) continue;
+    const target = targetBlock(owner, enemy, patternOf(slot));
+    if (target !== null) attackTargets.add(target);
+  }
+  const alive = enemy.blocks.filter((block) => block.alive);
+  const outsideFocus = alive.filter(({ index }) => !attackTargets.has(index));
+  const candidates = outsideFocus.length ? outsideFocus : alive;
+  const focusPos = enemy.blocks[focus].pos;
+  const center = candidates.reduce((farthest, block) =>
+    distanceSquared(block.pos, focusPos) > distanceSquared(farthest.pos, focusPos) ? block : farthest,
+  );
+  const radius = artifactRadius(level);
+  const targets = candidates
+    .map(({ index, pos }) => ({ index, distance: distanceSquared(pos, center.pos) }))
+    .filter(({ distance }) => distance <= radius ** 2)
+    .sort((a, b) => a.distance - b.distance || a.index - b.index)
+    .slice(0, artifactTargetLimit(level))
+    .map(({ index }) => index);
+  return { center: center.index, radius, targets };
+}
+
+function activateArtifact(b: BattleState, f: Fighter, slot: number): 'artifact' | SkipReason {
+  const { artifact, ability, item } = f.slots[slot];
+  if (!artifact || !ability || !item || !f.aliveBlocks) return 'nothing';
+  if (isDisabled(f, 'Intelligence')) return 'blocked';
+  if (f.mana < ability.manaCost) return 'mana';
+  const { effect } = artifact;
+  const enemy = other(b, f);
+  const zone = effect.kind === 'inflict' ? elementalArea(f, enemy, item.itemLevel) : null;
+  if (effect.kind === 'inflict' && !zone) return 'nothing';
+  f.mana -= ability.manaCost;
+  artifact.spent = true;
+  artifact.remaining = artifact.charges;
+  const area = zone ? { center: zone.center, radius: zone.radius, cubes: zone.targets.length } : undefined;
+  b.log.push({ t: 'artifact', side: f.side, slot, item: item.name, ...(area ? { area } : {}) });
+  if (effect.kind === 'inflict' && zone) {
+    for (const block of zone.targets) applyEffect(b, enemy, effect.element, block, 'artifact');
+  }
+  return 'artifact';
+}
+
+function triggerArtifacts(b: BattleState, f: Fighter) {
+  f.slots.forEach(({ artifact }, slot) => {
+    if (!artifact || artifact.spent || f.cubeBroken[artifact.settings.stat] < artifact.threshold) return;
+    artifact.spent = true;
+    activateArtifact(b, f, slot);
+  });
+}
+
+function chargedMirror(owner: Fighter) {
+  const slot = activeArtifactSlot(owner, 'reflect');
+  const effect = owner.slots[slot]?.artifact?.effect;
+  return effect?.kind === 'reflect' ? { slot, fraction: effect.fraction } : undefined;
+}
+
+function reflectDamage(b: BattleState, owner: Fighter, target: Fighter, block: number, damage: number, slot: number) {
+  while (damage > 0) {
+    const hit = targetBlock(owner, target);
+    if (hit === null) return;
+    b.log.push({ t: 'artifactTransfer', kind: 'reflect', from: owner.side, fromBlock: block, toBlock: hit });
+    spendArtifactCharge(b, owner, slot);
+
+    const mirror = owner.aliveBlocks > 0 ? chargedMirror(target) : undefined;
+    const bounced = damage * (mirror?.fraction ?? 0);
+    let remaining = damage - bounced;
+    let index: number | null = hit;
+    while (index !== null && remaining > 0) {
+      remaining = damageBlock(b, target, index, remaining, 'reflect');
+      index = remaining > 0 ? targetBlock(owner, target) : null;
+    }
+
+    if (!mirror) return;
+    [owner, target] = [target, owner];
+    block = hit;
+    damage = bounced;
+    slot = mirror.slot;
+  }
+}
+
+function stealLife(b: BattleState, f: Fighter, from: Fighter, fromBlock: number, damage: number) {
+  if (damage <= 0 || f.aliveBlocks === 0) return;
+  const slot = activeArtifactSlot(f, 'lifesteal');
+  const effect = f.slots[slot]?.artifact?.effect;
+  if (effect?.kind !== 'lifesteal') return;
+  const destination = f.blocks.find((blk) => blk.alive && blk.hp < blk.maxHp)?.index
+    ?? f.blocks.find((blk) => !blk.alive)?.index;
+  if (destination === undefined) return;
+  let hp = damage * effect.fraction;
+  b.log.push({ t: 'artifactTransfer', kind: 'lifesteal', from: from.side, fromBlock, toBlock: destination });
+  for (const blk of f.blocks) {
+    if (hp <= 1e-6) break;
+    if (!blk.alive || blk.hp >= blk.maxHp) continue;
+    const amount = Math.min(blk.maxHp - blk.hp, hp);
+    blk.hp += amount;
+    hp -= amount;
+    b.log.push({ t: 'heal', side: f.side, block: blk.index, hp: amount, restored: false });
+  }
+  spendArtifactCharge(b, f, slot);
+  if (hp <= 1e-6 || f.aliveBlocks === f.blocks.length) return;
+  f.revivalHp += hp;
+  for (const blk of f.blocks) {
+    if (f.revivalHp + 1e-6 < BLOCK_DURABILITY) break;
+    if (blk.alive) continue;
+    for (let i = f.effects.length - 1; i >= 0; i--) {
+      if (f.effects[i].block === blk.index) removeEffect(b, f, i);
+    }
+    f.revivalHp = Math.max(0, f.revivalHp - BLOCK_DURABILITY);
+    blk.alive = true;
+    blk.hp = blk.maxHp;
+    f.aliveBlocks++;
+    f.cubeBroken[blk.stat]--;
+    syncStat(f, blk.index);
+    b.log.push({ t: 'heal', side: f.side, block: blk.index, hp: blk.hp, restored: true });
+    if (isDisabled(f, blk.stat) && !overThreshold(f.cubeBroken[blk.stat], f.cubeTotals[blk.stat])) {
+      f.disabled = f.disabled.filter((stat) => stat !== blk.stat);
+      b.log.push({ t: 'enable', side: f.side, stat: blk.stat });
+    }
+  }
+  if (f.aliveBlocks === f.blocks.length) f.revivalHp = 0;
+}
+
 // ───────────── эффекты ─────────────
 
-/** Наложить эффект. Тот же вид на тот же блок — обновить длительность, без дубля (Effects.Apply). */
-export function applyEffect(b: BattleState, f: Fighter, id: EffectId, block: number | null) {
+/** Повтор равной или большей силы обновляет эффект на блоке. */
+export function applyEffect(b: BattleState, f: Fighter, id: EffectId, block: number | null, source?: 'artifact') {
   const def = EFFECTS[id];
   if (!def) return;
   if (block !== null && !f.blocks[block]?.alive) return;
+  const { duration } = def;
   const existing = f.effects.find((e) => e.id === id && e.block === block);
   if (existing) {
-    existing.remaining = def.duration;
-    b.log.push({ t: 'effect', side: f.side, effect: id, block, refreshed: true });
+    existing.remaining = duration;
+    b.log.push({ t: 'effect', side: f.side, effect: id, block, refreshed: true, ...(source ? { source } : {}) });
     return;
   }
-  // огонь снимает лёд с блока
-  for (const r of def.removes ?? []) {
-    const k = f.effects.findIndex((e) => e.id === r && e.block === block);
-    if (k >= 0) removeEffect(b, f, k);
-  }
-  f.effects.push({ id, block, remaining: def.duration, sinceLast: 0 });
-  if (id === 'freeze' && block !== null) {
+  const effect: ActiveEffect = { id, block, remaining: duration, sinceLast: 0 };
+  if (def.durabilityCap !== undefined && block !== null) {
     const blk = f.blocks[block];
-    const m = def.durabilityMultiplier ?? 0.5;
-    blk.maxHp *= m;
-    blk.hp *= m;
+    const hp = Math.min(blk.hp, def.durabilityCap);
+    effect.durabilityBefore = { maxHp: blk.maxHp, hpReduction: blk.hp - hp };
+    blk.maxHp = Math.min(blk.maxHp, def.durabilityCap);
+    blk.hp = hp;
   }
+  f.effects.push(effect);
   if (block !== null) syncStat(f, block);
-  b.log.push({ t: 'effect', side: f.side, effect: id, block, refreshed: false });
+  b.log.push({ t: 'effect', side: f.side, effect: id, block, refreshed: false, ...(source ? { source } : {}) });
 }
 
 function removeEffect(b: BattleState, f: Fighter, k: number) {
   const e = f.effects[k];
   f.effects.splice(k, 1);
-  if (e.id === 'freeze' && e.block !== null) {
+  if (e.durabilityBefore && e.block !== null) {
     const blk = f.blocks[e.block];
-    const m = EFFECTS.freeze.durabilityMultiplier ?? 0.5;
-    blk.maxHp /= m;
-    if (blk.alive) blk.hp = Math.min(blk.hp / m, blk.maxHp);
+    blk.maxHp = e.durabilityBefore.maxHp;
+    if (blk.alive) blk.hp = Math.min(blk.hp + e.durabilityBefore.hpReduction, blk.maxHp);
   }
   if (e.block !== null) syncStat(f, e.block);
   b.log.push({ t: 'expire', side: f.side, effect: e.id, block: e.block });
 }
 
-/** Продвинуть эффекты бойца на его ход: тики DoT, распространение горения, истечение. С конца — новые горения не тикают сразу. */
+/** Нанести урон эффекта и вернуть true, если одна из сторон потеряла последний куб. */
+function dealEffectDamage(b: BattleState, f: Fighter, block: number, damage: number, effect: EffectId): boolean {
+  const source = other(b, f);
+  const mirror = source.aliveBlocks > 0 ? chargedMirror(f) : undefined;
+  const reflected = damage * (mirror?.fraction ?? 0);
+  damageBlock(b, f, block, damage - reflected, effect);
+  if (mirror) reflectDamage(b, f, source, block, reflected, mirror.slot);
+  triggerArtifacts(b, f);
+  triggerArtifacts(b, source);
+  return f.aliveBlocks === 0 || source.aliveBlocks === 0;
+}
+
+/** Продвинуть эффекты, которые были на бойце перед началом хода. */
 function advanceEffects(b: BattleState, f: Fighter) {
-  for (let k = f.effects.length - 1; k >= 0; k--) {
-    const e = f.effects[k];
-    if (!e) continue;
+  for (const e of [...f.effects].reverse()) {
+    const k = f.effects.indexOf(e);
+    if (k < 0) continue;
     const def = EFFECTS[e.id];
     if (e.block !== null && !f.blocks[e.block].alive) {
       removeEffect(b, f, k);
       continue;
     }
-    if (def.damagePerTick && e.block !== null) {
+    const damagePerTick = def.damagePerTick ?? 0;
+    if (damagePerTick > 0 && e.block !== null) {
       e.sinceLast++;
       const interval = Math.max(1, def.interval ?? 1);
       while (e.sinceLast >= interval && e.remaining > 0) {
         e.sinceLast -= interval;
-        damageBlock(b, f, e.block, def.damagePerTick, e.id);
-        if (e.id === 'burn') spreadBurn(b, f, e.block);
-        if (!f.blocks[e.block].alive) break;
+        if (dealEffectDamage(b, f, e.block, damagePerTick, e.id)) return;
+        if (!f.blocks[e.block].alive || !f.effects.includes(e)) break;
       }
     }
     e.remaining--;
     if (e.remaining <= 0 || (e.block !== null && !f.blocks[e.block].alive)) {
       const idx = f.effects.indexOf(e);
-      if (idx >= 0) removeEffect(b, f, idx);
+      if (idx < 0) continue;
+      removeEffect(b, f, idx);
+      if (def.damageOnExpire && e.block !== null && f.blocks[e.block].alive &&
+        dealEffectDamage(b, f, e.block, def.damageOnExpire, e.id)) return;
     }
   }
-}
-
-/**
- * Перекид горения: один бросок за тик горящего куба; удался — загорается один случайный живой негорящий куб,
- * соседний через грань. Раньше бросок шёл на каждого из соседей, включая диагональных (в среднем 8 у лобстера) —
- * огонь расходился цепной реакцией (0.0.105).
- */
-function spreadBurn(b: BattleState, f: Fighter, from: number) {
-  const chance = EFFECTS.burn.spreadChance ?? 0;
-  const free = f.blocks[from].neighbours.filter((j) => f.blocks[j].alive && !f.effects.some((e) => e.id === 'burn' && e.block === j));
-  if (!free.length || !roll(b, chance, f, 'burnSpread')) return;
-  applyEffect(b, f, 'burn', free[b.rng.int(0, free.length - 1)]);
 }
 
 // ───────────── способности ─────────────
@@ -438,47 +613,49 @@ export function digGoal(order: readonly Stat[], target: Pick<Fighter, 'blocks'>,
 }
 
 /**
- * Куб, по которому придёт удар (раскопка, этап 3). Достать можно только передний живой куб столбика.
+ * Куб, по которому придёт удар. Копьё может миновать несколько живых кубов до целевой статы.
  * 1. Главная цель — первая стата приоритета, у которой есть живые кубы.
  * 2. Столбик, где до ближайшего куба этой статы меньше всего живых кубов спереди.
  * 3. Ничья — столбик, чей передний куб выше в приоритете; дальше — порядок столбиков (X, затем Y).
  */
-export function digTarget(order: readonly Stat[], target: Pick<Fighter, 'blocks' | 'columns'>, alive: (i: number) => boolean = (i) => target.blocks[i].alive): number | null {
+export function digTarget(order: readonly Stat[], target: Pick<Fighter, 'blocks' | 'columns'>, alive: (i: number) => boolean = (i) => target.blocks[i].alive, bypass = 0): number | null {
   const goal = digGoal(order, target, alive);
   if (!goal) return null;
-  let best: { front: number; cost: number; rank: number } | null = null;
+  let best: { hit: number; cost: number; rank: number } | null = null;
   for (const col of target.columns) {
     let front = -1;
     let cost = 0;
-    let found = false;
+    let goalBlock = -1;
     for (const i of col) {
       if (!alive(i)) continue;
       if (front < 0) front = i;
       if (target.blocks[i].stat === goal) {
-        found = true;
+        goalBlock = i;
         break;
       }
       cost++;
     }
-    if (!found) continue;
+    if (goalBlock < 0) continue;
     const rank = order.indexOf(target.blocks[front].stat);
-    if (!best || cost < best.cost || (cost === best.cost && rank < best.rank)) best = { front, cost, rank };
+    if (!best || cost < best.cost || (cost === best.cost && rank < best.rank)) {
+      best = { hit: cost <= bypass ? goalBlock : front, cost, rank };
+    }
   }
-  return best?.front ?? null;
+  return best?.hit ?? null;
 }
 
 /** Куб, по которому сейчас ударит атакующий. */
-export const targetBlock = (attacker: Pick<Fighter, 'target'>, target: Fighter): number | null => digTarget(attacker.target, target);
+export const targetBlock = (attacker: Pick<Fighter, 'target'>, target: Fighter, pattern: WeaponPattern = 'carry'): number | null =>
+  digTarget(attacker.target, target, undefined, bypassFor(pattern));
 
 /**
- * Предпросмотр раскопки: следующие n кубов, которые выбьет атакующий с порядком order, если каждый удар ломает куб
- * (порядок не зависит от оружия — только от приоритета и раскладки цели).
+ * Предпросмотр основных целей, если каждый удар ломает куб.
  */
-export function digPreview(order: readonly Stat[], target: Fighter, n: number): number[] {
+export function digPreview(order: readonly Stat[], target: Fighter, n: number, pattern: WeaponPattern = 'carry'): number[] {
   const alive = target.blocks.map((x) => x.alive);
   const out: number[] = [];
   while (out.length < n) {
-    const i = digTarget(order, target, (k) => alive[k]);
+    const i = digTarget(order, target, (k) => alive[k], bypassFor(pattern));
     if (i === null) break;
     out.push(i);
     alive[i] = false;
@@ -508,7 +685,7 @@ export function slotDamageValue(f: Fighter, slot: BattleSlot): number {
 
 const canPay = (f: Fighter, a: Ability) => f.stamina >= a.staminaCost && f.mana >= a.manaCost;
 
-/** Свойства уровня оружия (этап 8): ур. 1 — ничего, ур. 2–3 — из combat.json → weaponLevels.perks. */
+/** Свойства уровня оружия из общего конфига. */
 export function perkOf(item: Pick<EquipmentItem, 'id' | 'itemLevel'> | null | undefined): WeaponPerk {
   return weaponPerk(item);
 }
@@ -516,123 +693,77 @@ export function perkOf(item: Pick<EquipmentItem, 'id' | 'itemLevel'> | null | un
 /** Схема удара слота: у оружия — своя, у кулака и оружия без схемы — carry. */
 export const patternOf = (slot: Pick<BattleSlot, 'item'>): WeaponPattern => slot.item?.pattern ?? 'carry';
 
-/** Глубина куба по оси атаки (z, округлённо). */
-const zOf = (f: Fighter, i: number) => Math.round(f.blocks[i].pos[2]);
-
-/**
- * Боковая цель схемы: передний живой куб соседнего столбика (x, y), только если он вплотную к цели по глубине
- * (|Δz| ≤ 1). Столбик рядом, но его перёд глубже или дальше — не сосед (0.0.40).
- */
-function sideAt(f: Fighter, x: number, y: number, z: number): number | null {
-  const c = f.colAt.get(`${x},${y}`);
-  if (c === undefined) return null;
-  const front = f.columns[c].find((i) => f.blocks[i].alive);
-  return front !== undefined && Math.abs(zOf(f, front) - z) <= 1 ? front : null;
-}
-
-/** Куб вплотную за кубом i (соседняя клетка позади, z − 1), если он живой; через пустоту не достаёт. */
-function behindOf(f: Fighter, i: number): number | null {
-  const z = zOf(f, i);
-  return f.columns[f.colOf[i]].find((j) => f.blocks[j].alive && zOf(f, j) === z - 1) ?? null;
-}
-
-/**
- * Кубы за кубом i в пределах depth клеток по оси (z − 1 … z − depth), от ближнего к дальнему.
- * Пустые и разбитые клетки внутри дальности копьё проходит насквозь; дальше depth — не достаёт.
- */
-function piercedBehind(f: Fighter, i: number, depth: number): number[] {
-  const z = zOf(f, i);
-  return f.columns[f.colOf[i]].filter((j) => f.blocks[j].alive && zOf(f, j) < z && zOf(f, j) >= z - depth);
-}
-
-/**
- * Куда уходит урон сверх прочности куба i (этап 4). Остаток делится поровну между клетками схемы ур. 1;
- * клетки от свойств уровня получают сверх этого extraShare такой доли (combat.json → weaponLevels);
- * то, что не поместилось уже в них, пропадает (кроме carry и pierce — у них цепочка).
- */
-function applyOverflow(b: BattleState, actor: Fighter, target: Fighter, i: number, rest: number, pattern: WeaponPattern, perk: WeaponPerk = {}) {
+/** Остаток идёт цепочкой вглубь либо делится по точным смещениям от куба-цели. */
+function applyOverflow(actor: Fighter, target: Fighter, i: number, rest: number, pattern: WeaponPattern, perk: WeaponPerk, hit: (index: number, damage: number, spread: boolean) => number) {
   if (rest <= 1e-6) return;
-  const [x, y, z] = [Math.round(target.blocks[i].pos[0]), Math.round(target.blocks[i].pos[1]), zOf(target, i)];
-  // full — каждой цели остаток целиком (рубящий ур. 3), иначе поровну
-  // остаток делится между клетками схемы ур. 1; клетки от свойств уровня — сверх них, по extraShare доли (0.0.76)
-  const share = (baseIds: Array<number | null>, allIds: Array<number | null>) => {
-    const alive = (ids: Array<number | null>) => [...new Set(ids.filter((j): j is number => j !== null && j !== i && target.blocks[j].alive))];
-    const base = alive(baseIds);
-    const part = rest / Math.max(1, base.length);
-    for (const j of alive(allIds)) damageBlock(b, target, j, base.includes(j) ? part : part * (perk.extraShare ?? COMBAT.weaponLevels.extraShare), 'attack', true);
-  };
-  const chain = (depth: number) => {
-    for (const next of piercedBehind(target, i, depth)) {
-      if (rest <= 1e-6) return;
-      rest = damageBlock(b, target, next, rest, 'attack', true);
-    }
-  };
-  const behind = (n: number) => (n <= 1 ? [behindOf(target, i)] : piercedBehind(target, i, n));
-  const cross = [sideAt(target, x - 1, y, z), sideAt(target, x + 1, y, z), sideAt(target, x, y - 1, z), sideAt(target, x, y + 1, z)];
-  // остаток — дальше по раскопке, пока не кончится
-  const carry = () => {
+  if (pattern === 'carry') {
     while (rest > 1e-6) {
       const next = targetBlock(actor, target);
       if (next === null) return;
-      rest = damageBlock(b, target, next, rest, 'attack', true);
+      rest = hit(next, rest, true);
     }
-  };
-  switch (pattern) {
-    case 'precise':
-      // 0.0.73 (решение Евгения): остаток не пропадает — цепочкой вглубь своего столбика, без ограничения дальности
-      // (иначе урон ножа и кинжала — ступеньки «разбил с одного удара или нет»); столбик кончился — остаток пропадает
-      return chain(Infinity);
-    case 'carry':
-      return carry();
-    case 'pierce':
-      // цепочкой вглубь, но только в пределах depth клеток от цели (столбик уже упорядочен спереди назад)
-      return chain(perk.depth ?? COMBAT.patterns.pierce.depth);
-    case 'cleave': {
-      const base = [sideAt(target, x - 1, y, z), sideAt(target, x + 1, y, z)];
-      return share(base, [...base, ...(perk.sidesY ? [sideAt(target, x, y - 1, z), sideAt(target, x, y + 1, z)] : []), ...(perk.behind ? behind(perk.behind) : [])]);
-    }
-    case 'split': {
-      const side = sideAt(target, x + 1, y, z) ?? sideAt(target, x - 1, y, z);
-      const sides = perk.bothSides ? [sideAt(target, x + 1, y, z), sideAt(target, x - 1, y, z)] : [side];
-      return share([behindOf(target, i), side], [...behind(perk.behind ?? 1), ...sides]);
-    }
-    case 'crush': {
-      const diag = perk.diagonals ? [sideAt(target, x - 1, y - 1, z), sideAt(target, x + 1, y - 1, z), sideAt(target, x - 1, y + 1, z), sideAt(target, x + 1, y + 1, z)] : [];
-      return share([...cross, behindOf(target, i)], [...cross, ...diag, ...behind(perk.behind ?? 1)]);
-    }
+    return;
   }
+
+  const [x, y, z] = target.blocks[i].pos.map(Math.round);
+  const depth = chainDepth(pattern, perk);
+  if (depth > 0) {
+    for (const next of target.columns[target.colOf[i]]) {
+      const delta = z - Math.round(target.blocks[next].pos[2]);
+      if (delta > depth || rest <= 1e-6) break;
+      if (delta > 0 && target.blocks[next].alive) rest = hit(next, rest, true);
+    }
+    return;
+  }
+
+  const cells = spreadCells(pattern, perk).flatMap(({ d: [dx, dy, dz], extra }) => {
+    const index = target.blockAt.get(`${x + dx},${y + dy},${z + dz}`);
+    return index !== undefined && target.blocks[index].alive ? [{ index, extra }] : [];
+  });
+  const baseCount = cells.reduce((count, cell) => count + Number(!cell.extra), 0);
+  const share = rest / Math.max(1, baseCount);
+  const extraShare = perk.extraShare ?? COMBAT.weaponLevels.extraShare;
+  for (const { index, extra } of cells) hit(index, extra ? share * extraShare : share, true);
 }
 
 /** Куб, на который ляжет эффект удара: цель, если уцелела; иначе задетый остатком живой куб; иначе следующий по фокусу. */
-function effectCarrier(b: BattleState, actor: Fighter, target: Fighter, block: number, logFrom: number): number | null {
+function effectCarrier(b: BattleState, actor: Fighter, target: Fighter, block: number, logFrom: number, pattern: WeaponPattern): number | null {
   if (target.blocks[block].alive) return block;
   for (let k = logFrom; k < b.log.length; k++) {
     const e = b.log[k];
     if (e.t === 'damage' && e.side === target.side && target.blocks[e.block].alive) return e.block;
   }
-  return target.aliveBlocks > 0 ? targetBlock(actor, target) : null;
+  if (pattern === 'pierce') return null; // Эффект копья остаётся на задетых кубах.
+  return target.aliveBlocks > 0 ? targetBlock(actor, target, pattern) : null;
 }
 
 function attack(b: BattleState, actor: Fighter, target: Fighter, slotIndex: number): boolean {
   const slot = actor.slots[slotIndex];
   const a = slot.ability!;
-  if (targetBlock(actor, target) === null) return false;
+  const pattern = patternOf(slot);
+  if (targetBlock(actor, target, pattern) === null) return false;
   actor.stamina -= a.staminaCost;
   actor.mana -= a.manaCost;
-  const pattern = patternOf(slot);
   const perk = perkOf(slot.item);
   const weapon = slot.item?.name ?? 'Кулак';
-  // несколько ударов за использование (кинжал — 2): у каждого свой крит, уворот и цель раскопки
+  // Уворот проверяется на первом ударе и прерывает всю серию. У каждого укола свой крит и цель.
   for (let h = 0; h < Math.max(1, perk.hits ?? a.hits ?? 1); h++) {
-    const block = targetBlock(actor, target);
+    const block = targetBlock(actor, target, pattern);
     if (block === null || b.over) break;
+    const stat = target.blocks[block].stat;
+    const rune = slot.item?.kind === 'weapon' ? activeArtifactSlot(actor, 'damageBoost') : -1;
+    const effect = actor.slots[rune]?.artifact?.effect;
+    const factor = effect?.kind === 'damageBoost' ? Math.max(1, effect.multiplier) : 1;
     const crit = roll(b, critOf(actor), actor, 'crit');
     let damage = slotDamageValue(actor, slot) * (crit ? perk.critMultiplier ?? CRIT_MULTIPLIER : 1);
-    // Character.TakeDamage: щит → уворот → броня (крит её игнорирует) → прочность блока
-    if (hasShield(target)) {
-      b.log.push({ t: 'attack', side: actor.side, slot: slotIndex, weapon, block, damage: 0, crit, outcome: 'shield', absorbed: damage });
-    } else if (roll(b, dodgeOf(target), target, 'dodge')) {
+    const wholeShield = hasShield(target);
+    const shield = wholeShield ? -1 : activeArtifactSlot(target, 'shield', stat);
+    if (wholeShield || shield >= 0) {
+      b.log.push({ t: 'attack', side: actor.side, slot: slotIndex, weapon, block, damage: 0, crit, outcome: 'shield', absorbed: damage * factor });
+      if (shield >= 0 && damage > 0) spendArtifactCharge(b, target, shield);
+    } else if (h === 0 && roll(b, dodgeOf(target), target, 'dodge')) {
       b.log.push({ t: 'attack', side: actor.side, slot: slotIndex, weapon, block, damage: 0, crit, outcome: 'evade', absorbed: 0 });
+      break;
     } else {
       let absorbed = 0;
       if (!crit && target.stats.Armor > 0) {
@@ -640,23 +771,43 @@ function attack(b: BattleState, actor: Fighter, target: Fighter, slotIndex: numb
         absorbed = damage * armorAbsorb(target.stats.Armor) * (1 - ignore);
         damage -= absorbed;
       }
-      b.log.push({ t: 'attack', side: actor.side, slot: slotIndex, weapon, block, damage, crit, outcome: 'hit', absorbed });
+      const mirror = chargedMirror(target);
+      const reflected = damage * (mirror?.fraction ?? 0);
+      const directDamage = (damage - reflected) * factor;
+      b.log.push({ t: 'attack', side: actor.side, slot: slotIndex, weapon, block, damage: directDamage, crit, outcome: 'hit', absorbed: absorbed * factor });
       const from = b.log.length;
-      const rest = damageBlock(b, target, block, damage, 'attack');
-      applyOverflow(b, actor, target, block, rest, pattern, perk);
+      const usedShields = new Set<number>();
+      const hit = (index: number, value: number, spread: boolean) => {
+        const blk = target.blocks[index];
+        const shield = activeArtifactSlot(target, 'shield', blk.stat);
+        if (shield >= 0 && value > 0) {
+          usedShields.add(shield);
+          return 0;
+        }
+        return damageBlock(b, target, index, value * factor, 'attack', spread, factor) / factor;
+      };
+      applyOverflow(actor, target, block, hit(block, damage - reflected, false), pattern, perk, hit);
       if (a.effects.length) {
         // эффект ложится на куб-цель; если удар его разбил — на уцелевший куб, задетый остатком,
         // иначе — на следующий куб по фокусу атаки (иначе сильное оружие никогда не поджигало бы)
-        const carrier = effectCarrier(b, actor, target, block, from);
-        if (carrier !== null) for (const id of a.effects) applyEffect(b, target, id, carrier);
+        const carrier = effectCarrier(b, actor, target, block, from, pattern);
+        if (carrier !== null && !hasCubeShield(target, target.blocks[carrier].stat)) {
+          for (const id of a.effects) applyEffect(b, target, id, carrier);
+        }
       }
       // булава ур. 2–3: оглушение — из мешка атакующего; оглушённый пропускает свой следующий ход
       if (perk.stun && !target.stunned && roll(b, perk.stun, actor, 'stun')) {
         target.stunned = true;
         b.log.push({ t: 'stun', side: target.side });
       }
+      for (const used of usedShields) spendArtifactCharge(b, target, used);
+      if (factor > 1 && directDamage > 0) spendArtifactCharge(b, actor, rune);
+      stealLife(b, actor, target, block, directDamage);
+      if (mirror) reflectDamage(b, target, actor, block, reflected * factor, mirror.slot);
+      triggerArtifacts(b, target);
+      triggerArtifacts(b, actor);
     }
-    if (target.aliveBlocks <= 0) break;
+    if (actor.aliveBlocks === 0 || target.aliveBlocks === 0) break;
   }
   slot.cooldown = a.cooldown;
   return true;
@@ -667,15 +818,15 @@ function attack(b: BattleState, actor: Fighter, target: Fighter, slotIndex: numb
  * удар (0.0.54, решение Евгения: раньше, как в Abilities.AutoUse клиента, била только первая готовая рука,
  * вторая была запасной). Рука без стамины пропускается, следующая — пробует.
  */
-function autoUse(b: BattleState, actor: Fighter, target: Fighter): BattleEvent['t'] | 'blocked' | 'stamina' | 'cooldown' | 'nothing' {
+function autoUse(b: BattleState, actor: Fighter, target: Fighter): 'attack' | SkipReason {
   if (hasShield(actor)) return 'blocked'; // щит: ActionBlocked
   let sawCooldown = false;
   let sawStamina = false;
   let hit = false;
   for (let i = 0; i < actor.slots.length; i++) {
-    if (b.over || target.aliveBlocks <= 0) break;
+    if (b.over || actor.aliveBlocks === 0 || target.aliveBlocks === 0) break;
     const slot = actor.slots[i];
-    if (!slot.ability || slot.type === 'Artifact') continue; // артефакты — вручную
+    if (!slot.ability || slot.type === 'Artifact') continue;
     if (slot.cooldown > 0) {
       sawCooldown = true;
       continue;
@@ -690,26 +841,16 @@ function autoUse(b: BattleState, actor: Fighter, target: Fighter): BattleEvent['
   return sawStamina ? 'stamina' : sawCooldown ? 'cooldown' : 'nothing';
 }
 
-/** Можно ли сейчас активировать артефакт (TryUseSlot). */
-export function canUseArtifact(b: BattleState, side: Side, slotIndex: number): boolean {
-  const f = fighter(b, side);
-  const slot = f.slots[slotIndex];
-  if (isDisabled(f, 'Intelligence')) return false; // Интеллект отключён порогом — артефакты не работают
-  return !b.over && f.aliveBlocks > 0 && slot?.type === 'Artifact' && !!slot.ability && slot.cooldown === 0 && canPay(f, slot.ability) && slot.ability.effects.length > 0;
-}
-
-/** Активировать артефакт: накладывает свои эффекты на владельца (щит). Не тратит ход. */
-export function useArtifact(b: BattleState, side: Side, slotIndex: number): boolean {
-  if (!canUseArtifact(b, side, slotIndex)) return false;
-  const f = fighter(b, side);
-  const slot = f.slots[slotIndex];
-  const a = slot.ability!;
-  f.stamina -= a.staminaCost;
-  f.mana -= a.manaCost;
-  b.log.push({ t: 'artifact', side, slot: slotIndex, item: slot.item?.name ?? '' });
-  for (const id of a.effects) applyEffect(b, f, id, null);
-  slot.cooldown = a.cooldown;
-  return true;
+/** Выбранный слот в тестовом бою. Триггер артефакта можно проверить вручную. */
+function manualUse(b: BattleState, actor: Fighter, target: Fighter, index: number): 'attack' | 'artifact' | SkipReason {
+  const slot = actor.slots[index];
+  if (!slot?.ability || slot.artifact?.spent) return 'nothing';
+  if (slot.type === 'Artifact') return activateArtifact(b, actor, index);
+  if (hasShield(actor)) return 'blocked';
+  if (slot.cooldown > 0) return 'cooldown';
+  if (actor.stamina < slot.ability.staminaCost) return 'stamina';
+  if (actor.mana < slot.ability.manaCost) return 'mana';
+  return attack(b, actor, target, index) ? 'attack' : 'nothing';
 }
 
 // ───────────── ход ─────────────
@@ -725,10 +866,10 @@ function checkDeath(b: BattleState): boolean {
 
 /**
  * Один ход того, чья очередь (ArenaBattleProcessor.RunTurn):
- * эффекты → кулдауны → +2 стамины и маны → AutoUse; затем очередь переходит к сопернику.
- * Возвращает события этого хода.
+ * Эффекты, кулдауны, регенерация выносливости и атаки. Мана расходуется на весь бой.
+ * Возвращает события этого хода. В тестовом бою можно выбрать сторону и слот (null — ход без атаки).
  */
-export function step(b: BattleState): BattleEvent[] {
+export function step(b: BattleState, manual?: { side: Side; slot: number | null }): BattleEvent[] {
   const from = b.log.length;
   if (b.over) return [];
   if (b.turn >= MAX_TURNS) {
@@ -737,21 +878,20 @@ export function step(b: BattleState): BattleEvent[] {
     b.log.push({ t: 'end', ...b.over });
     return b.log.slice(from);
   }
-  const actor = fighter(b, b.next);
+  const actor = fighter(b, manual?.side ?? b.next);
   const target = other(b, actor);
   b.turn++;
   b.log.push({ t: 'turn', turn: b.turn, side: actor.side });
   advanceEffects(b, actor);
   for (const s of actor.slots) s.cooldown = Math.max(0, s.cooldown - 1);
   actor.stamina = Math.min(actor.maxStamina, actor.stamina + staminaRegenOf(actor));
-  actor.mana = Math.min(actor.maxMana, actor.mana + MANA_REGEN);
   if (!checkDeath(b)) {
     if (actor.stunned) {
       actor.stunned = false; // оглушение — ровно один пропущенный ход
       b.log.push({ t: 'skip', side: actor.side, reason: 'stunned' });
-    } else {
-      const r = autoUse(b, actor, target);
-      if (r !== 'attack') b.log.push({ t: 'skip', side: actor.side, reason: r as 'blocked' | 'stamina' | 'cooldown' | 'nothing' });
+    } else if (manual?.slot !== null) {
+      const r = manual ? manualUse(b, actor, target, manual.slot) : autoUse(b, actor, target);
+      if (r !== 'artifact' && r !== 'attack') b.log.push({ t: 'skip', side: actor.side, reason: r });
     }
     checkDeath(b);
   }

@@ -7,14 +7,15 @@ export interface IFighterRecord {
   updatedAt: number
 }
 
-export function withPublished(nk: nkruntime.Nakama, userId: string, record: IPlayerRecord): IPlayerRecord {
+export function preparePublication(userId: string, record: IPlayerRecord): { record: IPlayerRecord; write?: nkruntime.StorageWriteRequest } {
   const fighter = activeCharacter(record.state)
   const snapshot = fighter ? snapshotOf(fighter) : null
   const key = JSON.stringify(snapshot)
-  if (record.pub === key) return record
+  if (record.pub === key) return { record }
   const value: IFighterRecord = { snapshot, updatedAt: Date.now() }
-  nk.storageWrite([
-    {
+  return {
+    record: { ...record, pub: key },
+    write: {
       collection: FIGHTER_COLLECTION,
       key: FIGHTER_KEY,
       userId,
@@ -22,8 +23,7 @@ export function withPublished(nk: nkruntime.Nakama, userId: string, record: IPla
       permissionRead: 2,
       permissionWrite: 0,
     },
-  ])
-  return { ...record, pub: key }
+  }
 }
 
 export function readSnapshots(nk: nkruntime.Nakama, userIds: string[]): { [userId: string]: FighterSnapshot } {

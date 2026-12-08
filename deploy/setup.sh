@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# Настройка сервера (Linux, от root). Запускает deploy/bootstrap.sh; вручную — чтобы сменить домен или отладку:
-#   bash deploy/setup.sh [<домен>] [--debug | --no-debug]
+# Настройка сервера (Linux, от root). Запускает deploy/bootstrap.sh. Для смены домена:
+#   bash deploy/setup.sh [<домен>]
 # Ставит Docker, создаёт ../.env с секретами, поднимает сервер, включает ежедневные дампы базы.
-# Повторный запуск безопасен: секреты не меняются, обновляются только домен и режим отладки.
+# При повторном запуске сохраняются текущие секреты.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
 DOMAIN=""
-DEBUG=""
 for arg in "$@"; do
   case "$arg" in
-    --debug) DEBUG=true ;;
-    --no-debug) DEBUG=false ;;
     -*) die "неизвестный параметр $arg" ;;
     *) DOMAIN=$arg ;;
   esac
@@ -45,7 +42,6 @@ if [ ! -f "$ENV_FILE" ]; then
   umask 077
   cat >"$ENV_FILE" <<ENV
 DOMAIN=$DOMAIN
-CTG_DEBUG=${DEBUG:-false}
 POSTGRES_PASSWORD=$(secret)
 SERVER_KEY=$(secret)
 HTTP_KEY=$(secret)
@@ -58,7 +54,6 @@ ENV
 else
   echo "== $ENV_FILE уже есть — секреты не трогаю"
   [ -z "$DOMAIN" ] || set_env DOMAIN "$DOMAIN"
-  [ -z "$DEBUG" ] || set_env CTG_DEBUG "$DEBUG"
 fi
 chmod 600 "$ENV_FILE"
 
@@ -90,6 +85,5 @@ cat <<INFO
   Игра:     https://$HOST$GAME_PATH/
   Консоль:  https://$HOST/
             логин $(env_value CONSOLE_USER), пароль $(env_value CONSOLE_PASSWORD)
-  Отладка:  CTG_DEBUG=$(env_value CTG_DEBUG) (сменить: bash deploy/setup.sh --debug | --no-debug)
   Секреты:  $ENV_FILE
 INFO

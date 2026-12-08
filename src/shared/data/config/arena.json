@@ -1,5 +1,5 @@
 {
- "seriesLength": 3,
+ "defaultSeriesLength": 1,
  "retries": 3,
  "loss": {
   "bots": "keep",
@@ -9,7 +9,11 @@
   "cubes": 30
  },
  "reward": {
-  "cubes": 100,
+  "byLength": {
+   "1": { "cubes": 50, "dropRolls": 1 },
+   "3": { "cubes": 100, "dropRolls": 1 },
+   "5": { "cubes": 200, "dropRolls": 2 }
+  },
   "drops": [
    {
     "itemId": "whetstone",

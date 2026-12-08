@@ -1,6 +1,6 @@
 import { protectedRpc } from '@lib/protectedRpc'
 import { GRPCErrorCode, makeErrorResponse } from '@lib/response'
-import { startPvp } from '@shared/core/arena'
+import { isSeriesLength, startPvp } from '@shared/core/arena'
 import { ensureProfile, readProfile } from '../../entities/Arena/profile'
 import { readSnapshots } from '../../entities/Arena/publish'
 import { readOrCreatePlayer, readPlayer } from '../../entities/Player/storage'
@@ -9,12 +9,17 @@ import { commitPlayer } from '../../entities/Player/commit'
 interface IChallengePayload {
   userId: string
   charUid: string
+  seriesLength?: unknown
 }
 
 export const challengeRpc = protectedRpc('arena/challenge', (userId, payload, ctx, logger, nk) => {
   const input = JSON.parse(payload) as IChallengePayload
   if (typeof input.userId !== 'string' || typeof input.charUid !== 'string' || input.userId === userId) {
     return makeErrorResponse('Opponent and character are required', GRPCErrorCode.INVALID_ARGUMENT)
+  }
+  const length = input.seriesLength ?? undefined
+  if (length !== undefined && !isSeriesLength(length)) {
+    return makeErrorResponse('Series length must be 1, 3 or 5', GRPCErrorCode.INVALID_ARGUMENT)
   }
   const rivalStored = readPlayer(nk, input.userId)
   const snapshot = readSnapshots(nk, [input.userId])[input.userId]
@@ -32,7 +37,7 @@ export const challengeRpc = protectedRpc('arena/challenge', (userId, payload, ct
     myRating: ensureProfile(nk, userId, ctx.username || '').rating,
     snapshot,
   }
-  const state = startPvp(stored.record.state, input.charUid, rival, seed)
+  const state = startPvp(stored.record.state, input.charUid, rival, seed, length)
   if (!state) {
     logger.info(`[arena/challenge] Rejected user=${userId} opponent=${input.userId}`)
     return makeErrorResponse('Cannot challenge now', GRPCErrorCode.FAILED_PRECONDITION)

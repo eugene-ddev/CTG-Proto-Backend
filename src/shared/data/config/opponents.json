@@ -3,8 +3,8 @@
  "minWeaponLevel": 1,
  "maxWeaponLevel": 3,
  "artifactChance": 0.4,
- "allowMana": false,
- "manaCastsReserve": 2,
+ "allowMana": true,
+ "maxArtifacts": 2,
  "statShares": {
   "main": [
    0.35,

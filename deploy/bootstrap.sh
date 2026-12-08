@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Первая настройка сервера — запускается с рабочей машины, на сервер заходить не нужно:
-#   ssh root@<сервер> 'bash -s' < deploy/bootstrap.sh <домен> [--debug] [--show-key]
+#   ssh root@<сервер> 'bash -s' < deploy/bootstrap.sh <домен> [--show-key]
 # Ставит git и Docker, клонирует CTG-Proto и CTG-Proto-Backend с GitHub в /opt/ctg (git-клоны), заводит ключ
 # для GitHub Actions (умеет только запускать выкладку), затем — deploy/setup.sh (секреты, запуск, дампы базы).
 # Повторный запуск безопасен. Старые папки без git (от прежнего push.sh) переносятся в /opt/ctg/_old.
@@ -13,11 +13,10 @@ main() {
   local BRANCH=${CTG_BRANCH:-main}
   local BASE=${CTG_REPO_BASE:-}
   local SSH_DIR=${CTG_SSH_DIR:-/root/.ssh}
-  local DOMAIN="" SETUP_ARGS=() SHOW_KEY=""
+  local DOMAIN="" SHOW_KEY=""
   local arg
   for arg in "$@"; do
     case "$arg" in
-      --debug | --no-debug) SETUP_ARGS+=("$arg") ;;
       --show-key) SHOW_KEY=1 ;;
       -*) fail "неизвестный параметр $arg" ;;
       *) DOMAIN=$arg ;;
@@ -97,7 +96,7 @@ main() {
 
   echo
   if [ -n "$DOMAIN" ] || [ -f "$ROOT/.env" ]; then
-    bash "$ROOT/CTG-Proto-Backend/deploy/setup.sh" ${DOMAIN:+"$DOMAIN"} "${SETUP_ARGS[@]}"
+    bash "$ROOT/CTG-Proto-Backend/deploy/setup.sh" ${DOMAIN:+"$DOMAIN"}
   else
     echo "Репозитории на месте. Укажи домен: ssh root@<сервер> 'bash -s' < deploy/bootstrap.sh <домен>"
   fi

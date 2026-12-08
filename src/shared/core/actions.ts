@@ -2,14 +2,14 @@
 // отправляет его на сервер; сервер исполняет то же действие над состоянием из базы (RPC player/act) и сверяет итог.
 // Аргументы — только данные (JSON). Время и случайность — из ctx, чтобы обе стороны получили одно и то же.
 // Новое изменение состояния = новая строка здесь; сцены состояние напрямую не меняют.
-import { getBlueprint, getItem, hasBlueprint, ITEMS, maxStackOf } from '../data/catalog';
-import type { ItemKind, Stat } from '../data/types';
+import { getBlueprint, getItem, hasBlueprint, hasItem, maxStackOf } from '../data/catalog';
+import type { ArtifactSettings, ItemKind, Stat } from '../data/types';
 import {
-  convertShards, drinkPotion, endRun, equipFromBag, healFull, lobbyRegen, lootClose, lootDrop, lootTake, repairAll, startFight, startRun, stowToBag,
+  drinkPotion, endRun, equipFromBag, lobbyRegen, lootClose, lootDrop, lootTake, repairAll, startFight, startRun, stowToBag,
   stowToBagCell, surrenderRun,
 } from './arena';
 import {
-  discardFromBag, disassembleCharacter, equip, moveEquipped, moveInBag, putInBag, renameCharacter, setCharacterSkin, setCharacterTarget, takeFromBag, unequip,
+  discardFromBag, disassembleCharacter, equip, moveEquipped, moveInBag, putInBag, renameCharacter, setArtifactSettings, setCharacterSkin, setCharacterTarget, takeAllFromBag, takeFromBag, unequip,
   type SlotRef,
 } from './character';
 import { withClock } from './clock';
@@ -18,8 +18,8 @@ import { applyTarget, type CraftTarget } from './craftTarget';
 import { applyCharacterEdit } from './edit';
 import { resolveFight, type FightInputs } from './fight';
 import { applyPreset, clearPreset, savePreset } from './preset';
-import { addCubes, addItem, moveInventory, sortInventory, type InventoryEntry, type PlayerState } from './state';
-import { addGemCell, insertGem, removeGem, upgradePotion, upgradeRucksack, upgradeWeapon, type UpgradeTarget } from './upgrade';
+import { CUBE_ID, addCubes, addItem, moveInventory, sortInventory, type InventoryEntry, type PlayerState } from './state';
+import { addGemCell, insertGem, removeGem, upgradeArtifact, upgradePotion, upgradeRucksack, upgradeWeapon, type UpgradeTarget } from './upgrade';
 
 export interface ActionCtx {
   /** Время действия, мс (часы сервера; клиент присылает свою оценку). */
@@ -77,7 +77,6 @@ export const ACTIONS = {
   unlockBlueprint: (s: S, _c: ActionCtx, blueprintId: string): R => hasBlueprint(blueprintId) ? unlockBlueprint(s, blueprintId) : null,
   disassembleItem: (s: S, _c: ActionCtx, entryUid: string): R => disassembleItem(s, entryUid, blueprintOf),
   disassembleMany: (s: S, _c: ActionCtx, entryUids: string[]): R => disassembleMany(s, entryUids, blueprintOf),
-  convertShards: (s: S): R => convertShards(s),
 
   // ── инвентарь ──
   moveInventory: (s: S, _c: ActionCtx, fromUid: string, toUid: string | null): R => moveInventory(s, fromUid, toUid, maxStackOf),
@@ -91,6 +90,7 @@ export const ACTIONS = {
   editCharacter: (s: S, _c: ActionCtx, charUid: string, cells: Array<Stat | null>): R => applyCharacterEdit(s, charUid, cells),
   disassembleCharacter: (s: S, _c: ActionCtx, charUid: string): R => disassembleCharacter(s, charUid),
   setTarget: (s: S, _c: ActionCtx, charUid: string, order: Stat[]): R => setCharacterTarget(s, charUid, order),
+  setArtifactSettings: (s: S, _c: ActionCtx, charUid: string, slot: number, settings: ArtifactSettings): R => setArtifactSettings(s, charUid, slot, settings),
   repairAll: (s: S, _c: ActionCtx, charUid: string): R => repairAll(s, charUid),
   drinkPotion: (s: S, _c: ActionCtx, charUid: string, stat: Stat, prefer?: number | null): R => drinkPotion(s, charUid, stat, prefer ?? undefined),
   upgradePotion: (s: S, _c: ActionCtx, charUid: string, stat: Stat): R => upgradePotion(s, charUid, stat),
@@ -102,6 +102,7 @@ export const ACTIONS = {
   moveEquipped: (s: S, _c: ActionCtx, charUid: string, from: number, to: number): R => moveEquipped(s, charUid, from, to),
   putInBag: (s: S, _c: ActionCtx, charUid: string, cell: number, invUid: string): R => putInBag(s, charUid, cell, invUid),
   takeFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number): R => takeFromBag(s, charUid, cell),
+  takeAllFromBag: (s: S, _c: ActionCtx, charUid: string): R => takeAllFromBag(s, charUid),
   moveInBag: (s: S, _c: ActionCtx, charUid: string, from: number, to: number): R => moveInBag(s, charUid, from, to),
   discardFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number): R => discardFromBag(s, charUid, cell)?.state ?? null,
   equipFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number, slot: number): R => equipFromBag(s, charUid, cell, slot),
@@ -113,6 +114,7 @@ export const ACTIONS = {
 
   // ── оружие ──
   upgradeWeapon: (s: S, _c: ActionCtx, target: UpgradeTarget): R => upgradeWeapon(s, target),
+  upgradeArtifact: (s: S, _c: ActionCtx, target: UpgradeTarget): R => upgradeArtifact(s, target),
   addGemCell: (s: S, _c: ActionCtx, target: UpgradeTarget): R => addGemCell(s, target),
   /** Камень в ячейку: gemId null — вынуть; replace — в ячейке уже есть камень (он возвращается в инвентарь). */
   setGem: (s: S, _c: ActionCtx, target: UpgradeTarget, cell: number, gemId: string | null, replace: boolean): R => {
@@ -123,7 +125,7 @@ export const ACTIONS = {
   // ── серия арены ──
   // Противника (startRun) и зерно боя (startFight) выбирает сервер — см. SERVER_SEEDED. Итог боя не присылается:
   // finishFight получает только ввод игрока и пересчитывает бой (core/fight.ts).
-  startRun: (s: S, ctx: ActionCtx, charUid: string): R => startRun(s, charUid, ctx.seed),
+  startRun: (s: S, ctx: ActionCtx, charUid: string, length?: number | null): R => startRun(s, charUid, ctx.seed, length),
   startFight: (s: S, ctx: ActionCtx): R => startFight(s, ctx.seed),
   finishFight: (s: S, _c: ActionCtx, inputs: FightInputs): R => resolveFight(s, inputs ?? {})?.state ?? null,
   // из начатого боя серию не закрыть — только итогом боя (finishFight), иначе от поражения можно было бы уйти
@@ -135,9 +137,11 @@ export const ACTIONS = {
 
   // ── отладка (сервер исполняет только в режиме отладки) ──
   debugAddCubes: (s: S, _c: ActionCtx, amount: number): R => addCubes(s, Math.max(0, Math.min(10000, Math.floor(amount)))),
-  /** Все предметы инвентаря, каждого — полная стопка (снаряжение — по одной штуке). */
-  debugGiveAllItems: (s: S): R => ITEMS.filter((i) => i.kind !== 'potion' && i.kind !== 'bag').reduce((acc, i) => addItem(acc, i.id, maxStackOf(i.id), maxStackOf(i.id)), s),
-  debugHeal: (s: S, _c: ActionCtx, charUid: string): R => healFull(s, charUid),
+  debugAddResource: (s: S, _c: ActionCtx, itemId: string): R => {
+    if (itemId === CUBE_ID || !hasItem(itemId)) return null;
+    const item = getItem(itemId);
+    return item.kind === 'resource' ? addItem(s, itemId, 1, item.maxStack) : null;
+  },
 } satisfies Record<string, (s: PlayerState, ctx: ActionCtx, ...args: never[]) => PlayerState | null>;
 
 /**
@@ -153,7 +157,6 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   unlockBlueprint: 's',
   disassembleItem: 's',
   disassembleMany: 'a',
-  convertShards: '',
   moveInventory: 's s?',
   sortInventory: '',
   setActiveCharacter: 's',
@@ -162,6 +165,7 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   editCharacter: 's a',
   disassembleCharacter: 's',
   setTarget: 's a',
+  setArtifactSettings: 's i o',
   repairAll: 's',
   drinkPotion: 's s i?',
   upgradePotion: 's s',
@@ -171,6 +175,7 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   moveEquipped: 's i i',
   putInBag: 's i s',
   takeFromBag: 's i',
+  takeAllFromBag: 's',
   moveInBag: 's i i',
   discardFromBag: 's i',
   equipFromBag: 's i i',
@@ -180,9 +185,10 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   clearPreset: 's i',
   applyPreset: 's i',
   upgradeWeapon: 'o',
+  upgradeArtifact: 'o',
   addGemCell: 'o',
   setGem: 'o i s? b',
-  startRun: 's',
+  startRun: 's i?',
   startFight: '',
   finishFight: 'o',
   surrenderRun: '',
@@ -191,8 +197,7 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   lootDrop: 'i',
   lootClose: '',
   debugAddCubes: 'i',
-  debugGiveAllItems: '',
-  debugHeal: 's',
+  debugAddResource: 's',
 };
 
 const isIndex = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0;

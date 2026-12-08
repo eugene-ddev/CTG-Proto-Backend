@@ -6,15 +6,16 @@
 //   (itemOf в core/character.ts); два одинаковых камня в одно оружие не ставятся — эффект не складывается.
 // Чистые функции над PlayerState.
 import { COMBAT, getItem, hasItem, maxStackOf } from '../data/catalog';
+import { ARTIFACT_UPGRADE_COSTS, ARTIFACT_UPGRADE_RESOURCE, MAX_ARTIFACT_LEVEL } from '../data/artifacts';
 import { STATS, type Stat } from '../data/types';
 import { WHETSTONE_ID, addItem, itemCount, takeItems, type CharacterState, type PlayerState } from './state';
 
-/** Что качаем: запись инвентаря или оружие в слоте бойца. */
+/** Где находится предмет для улучшения. */
 export type UpgradeTarget = { kind: 'inv'; uid: string } | { kind: 'equip'; charUid: string; slot: number } | { kind: 'bag'; charUid: string; cell: number };
 
 type Entry = { itemId: string; level?: number; cells?: number; gems?: string[] };
 
-/** Изменить запись оружия там, где она лежит: инвентарь, слот бойца или ячейка его рюкзака. */
+/** Изменить запись предмета там, где он лежит. */
 function patchEntry(s: PlayerState, t: UpgradeTarget, fn: <T extends Entry>(e: T) => T): PlayerState {
   if (t.kind === 'inv') return { ...s, inventory: s.inventory.map((e) => (e.uid === t.uid ? fn(e) : e)) };
   return {
@@ -38,6 +39,7 @@ export const JEWELER_ID = COMBAT.gemCells.itemId;
 export interface UpgradeInfo {
   level: number;
   cost: number;
+  resourceId: string;
   have: number;
   /** Можно качать прямо сейчас. */
   ok: boolean;
@@ -47,8 +49,11 @@ export interface UpgradeInfo {
 
 function entryOf(s: PlayerState, t: UpgradeTarget): Entry | null {
   if (t.kind === 'inv') return s.inventory.find((e) => e.uid === t.uid) ?? null;
+  if (t.kind !== 'equip' && t.kind !== 'bag') return null;
+  const index = t.kind === 'equip' ? t.slot : t.cell;
+  if (!Number.isInteger(index) || index < 0) return null;
   const c = s.characters.find((x) => x.uid === t.charUid);
-  return (t.kind === 'equip' ? c?.equipment[t.slot] : c?.bag[t.cell]) ?? null;
+  return (t.kind === 'equip' ? c?.equipment[index] : c?.bag[index]) ?? null;
 }
 
 /** Уровень экземпляра: свой (лут, прокачка) или шаблона предмета. */
@@ -57,28 +62,34 @@ export function weaponLevelOf(e: { itemId: string; level?: number }): number {
   return e.level ?? ('itemLevel' in it ? it.itemLevel : 1);
 }
 
-export function upgradeInfo(s: PlayerState, t: UpgradeTarget): UpgradeInfo | null {
+export function upgradeInfo(s: PlayerState, t: UpgradeTarget, expectedKind?: 'weapon' | 'artifact'): UpgradeInfo | null {
   const e = entryOf(s, t);
   if (!e || !hasItem(e.itemId)) return null;
   const level = weaponLevelOf(e);
-  const cost = upgradeCost(level);
-  const have = itemCount(s, WHETSTONE_ID);
+  const kind = getItem(e.itemId).kind;
+  const isArtifact = kind === 'artifact';
+  const max = isArtifact ? MAX_ARTIFACT_LEVEL : MAX_WEAPON_LEVEL;
+  const cost = isArtifact ? ARTIFACT_UPGRADE_COSTS[level - 1] ?? Infinity : upgradeCost(level);
+  const resourceId = isArtifact ? ARTIFACT_UPGRADE_RESOURCE : WHETSTONE_ID;
+  const have = itemCount(s, resourceId);
   let reason: UpgradeInfo['reason'];
-  if (getItem(e.itemId).kind !== 'weapon') reason = 'notWeapon';
-  else if (level >= MAX_WEAPON_LEVEL) reason = 'max';
+  if (expectedKind ? kind !== expectedKind : kind !== 'weapon' && !isArtifact) reason = 'notWeapon';
+  else if (level >= max) reason = 'max';
   else if (t.kind !== 'inv' && s.arenaRun?.charUid === t.charUid) reason = 'arena';
-  return { level, cost, have, ok: !reason && have >= cost, reason };
+  return { level, cost, resourceId, have, ok: !reason && have >= cost, reason };
 }
 
-/** Поднять уровень оружия на 1, списав камни из инвентаря. null — нельзя. */
-export function upgradeWeapon(s: PlayerState, t: UpgradeTarget): PlayerState | null {
-  const info = upgradeInfo(s, t);
+function upgradeLevel(s: PlayerState, t: UpgradeTarget, kind: 'weapon' | 'artifact'): PlayerState | null {
+  const info = upgradeInfo(s, t, kind);
   if (!info?.ok) return null;
-  const paid = takeItems(s, WHETSTONE_ID, info.cost);
+  const paid = takeItems(s, info.resourceId, info.cost);
   if (!paid) return null;
   const level = info.level + 1;
   return patchEntry(paid, t, (e) => ({ ...e, level }));
 }
+
+export const upgradeWeapon = (s: PlayerState, t: UpgradeTarget) => upgradeLevel(s, t, 'weapon');
+export const upgradeArtifact = (s: PlayerState, t: UpgradeTarget) => upgradeLevel(s, t, 'artifact');
 
 // ───────────── встроенные зелья и рюкзак ─────────────
 

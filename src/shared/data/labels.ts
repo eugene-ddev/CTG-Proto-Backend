@@ -1,5 +1,7 @@
-import { COMBAT, EFFECTS, getItem, weaponStrike } from './catalog';
-import type { Blueprint, BlueprintVariant, EffectId, Item, Stat, WeaponPattern, WeaponPerk } from './types';
+import { COMBAT, EFFECTS, equipmentAbility, getItem, weaponPerk, weaponStrike } from './catalog';
+import { ARTIFACT_MANA_COST, MAX_ARTIFACT_LEVEL, artifactCharges, artifactRadius, artifactTargetLimit } from './artifacts';
+import { bypassFor, chainDepth } from '../core/spread';
+import type { ArtifactEffect, ArtifactSettings, Blueprint, BlueprintVariant, EffectId, Item, Stat, WeaponPattern, WeaponPerk } from './types';
 
 export const STAT_LABEL: Record<Stat, string> = {
   Armor: 'Броня',
@@ -22,17 +24,38 @@ export const STAT_LABEL_GEN: Record<Stat, string> = {
 
 export const turns = (n: number) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'ход' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'хода' : 'ходов'}`;
 
+const chargeCount = (n: number) => `${n} ${n === 1 ? 'заряд' : n >= 2 && n <= 4 ? 'заряда' : 'зарядов'}`;
+
+export function artifactUpgradeText(effect: ArtifactEffect, level: number): string {
+  if (effect.kind === 'inflict') return `Радиус ${artifactRadius(level)} · до ${artifactTargetLimit(level)} кубов`;
+  return chargeCount(artifactCharges(effect.kind, level));
+}
+
+export const ARTIFACT_TRIGGER_LABEL: Record<ArtifactSettings['trigger'], string> = {
+  first: 'Первый куб', half: 'Половина кубов', all: 'Все кубы',
+};
+
+const artifactManaLabel = (settings?: ArtifactSettings) => settings
+  ? String(ARTIFACT_MANA_COST[settings.trigger])
+  : `${ARTIFACT_MANA_COST.all}–${ARTIFACT_MANA_COST.first}`;
+
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
 /** Короткая строка под названием: главное о предмете. */
-export function itemSummary(item: Item): string {
+export function itemSummary(item: Item, artifactSettings?: ArtifactSettings): string {
   switch (item.kind) {
     case 'weapon': {
       const strike = weaponStrike(item);
       return `урон ${round1(item.ability.damage * strike.multiplier)}${strike.hits > 1 ? ` ×${strike.hits}` : ''} · КД ${item.ability.cooldown}`;
     }
-    case 'artifact':
-      return `${item.ability.effects.map((e) => EFFECTS[e].name.toLowerCase()).join(', ')} · ${item.ability.manaCost} маны`;
+    case 'artifact': {
+      const effect = item.artifact;
+      if (!effect) return `${item.ability.manaCost} маны`;
+      const elemental = effect.kind === 'inflict' ? EFFECTS[effect.element] : undefined;
+      const progress = artifactUpgradeText(effect, item.itemLevel);
+      const info = elemental ? `${elemental.name.toLowerCase()} · ${turns(elemental.duration)} · ${progress.toLowerCase()}` : progress;
+      return `${artifactManaLabel(artifactSettings)} маны · ${info}`;
+    }
     case 'gem':
       return item.effects.map((e) => EFFECTS[e].name.toLowerCase()).join(', ');
     case 'bag':
@@ -62,18 +85,15 @@ export interface StatRow {
   color?: string;
 }
 
-/** Что делает эффект — по частям: урон, распространение, ослабление, стаки, что снимает. */
+/** Что делает эффект — по частям: урон, распространение, ослабление, что снимает. */
 export function effectParts(id: EffectId): string[] {
   const e = EFFECTS[id];
   const parts: string[] = [];
   if (e.damagePerTick) parts.push(`${e.damagePerTick} урона за ход, ${turns(e.duration)}`);
   else if (e.kind !== 'Shield') parts.push(turns(e.duration));
-  if (e.spreadChance) parts.push(`${Math.round(e.spreadChance * 100)}% за ход перекинуться на соседний куб`);
-  if (e.statMultiplier) parts.push(`стата отравленного куба ×${e.statMultiplier}`);
-  if (e.durabilityMultiplier) parts.push(`прочность куба ×${e.durabilityMultiplier}`);
-  if (e.statDisabled) parts.push('стата замёрзшего куба не учитывается');
-  if (e.removes?.length) parts.push(`снимает ${e.removes.map((r) => EFFECTS[r].name.toLowerCase()).join(', ')}`);
-  if ((e.maxStacks ?? 1) > 1) parts.push(`стакается до\u00a0${e.maxStacks}`);
+  if (e.statMultiplier !== undefined) parts.push(`стата отравленного куба снижена на ${Math.round((1 - e.statMultiplier) * 100)}%`);
+  if (e.durabilityCap !== undefined) parts.push(`прочность куба снижается до ${e.durabilityCap}`);
+  if (e.damageOnExpire) parts.push(`${e.damageOnExpire} урона при оттаивании`);
   return parts;
 }
 
@@ -83,13 +103,11 @@ export const effectDescription = (id: EffectId) => `${EFFECTS[id].name}: ${effec
 /** Строки тултипа по эффекту: название — урон и длительность, дальше — по одному свойству. */
 function effectRows(id: EffectId): StatRow[] {
   const e = EFFECTS[id];
-  const rows: StatRow[] = [{ label: e.name, value: e.damagePerTick ? `${e.damagePerTick}/ход × ${turns(e.duration)}` : turns(e.duration), color: '#c0281e' }];
-  if (e.spreadChance) rows.push({ label: 'Перекидывается', value: `${Math.round(e.spreadChance * 100)}% за ход` });
-  if (e.statMultiplier) rows.push({ label: 'Стата куба', value: `×${e.statMultiplier}` });
-  if (e.durabilityMultiplier) rows.push({ label: 'Прочность куба', value: `×${e.durabilityMultiplier}` });
-  if (e.statDisabled) rows.push({ label: 'Стата куба', value: 'не учитывается' });
-  if ((e.maxStacks ?? 1) > 1) rows.push({ label: 'Стаки', value: `до ${e.maxStacks}` });
-  if (e.removes?.length) rows.push({ label: 'Снимает', value: e.removes.map((r) => EFFECTS[r].name.toLowerCase()).join(', ') });
+  const { damagePerTick, duration } = e;
+  const rows: StatRow[] = [{ label: e.name, value: damagePerTick ? `${damagePerTick}/ход × ${turns(duration)}` : turns(duration), color: '#c0281e' }];
+  if (e.statMultiplier !== undefined) rows.push({ label: 'Стата куба', value: `−${Math.round((1 - e.statMultiplier) * 100)}%` });
+  if (e.durabilityCap !== undefined) rows.push({ label: 'Прочность куба', value: `до ${e.durabilityCap}` });
+  if (e.damageOnExpire) rows.push({ label: 'Урон при оттаивании', value: String(e.damageOnExpire) });
   return rows;
 }
 
@@ -100,19 +118,46 @@ export function itemDescription(item: Item): string {
 }
 
 /** Строки «метка — значение» для тултипа «Статы слота». */
-export function itemRows(item: Item): StatRow[] {
+export function itemRows(item: Item, artifactSettings?: ArtifactSettings): StatRow[] {
   switch (item.kind) {
-    case 'weapon':
     case 'artifact': {
-      const a = item.ability;
+      const effect = item.artifact;
+      if (!effect) return [];
+      const rows: StatRow[] = [{ label: 'Уровень', value: `${Math.min(item.itemLevel, MAX_ARTIFACT_LEVEL)} / ${MAX_ARTIFACT_LEVEL}` }];
+      if (artifactSettings) {
+        const { trigger, stat } = artifactSettings;
+        rows.push({ label: 'Триггер', value: `${ARTIFACT_TRIGGER_LABEL[trigger]} ${STAT_LABEL_GEN[stat]}` });
+      }
+      rows.push({ label: 'Мана', value: artifactManaLabel(artifactSettings) });
+      if (effect.kind === 'inflict') {
+        return [
+          ...rows,
+          { label: 'Радиус зоны', value: String(artifactRadius(item.itemLevel)) },
+          { label: 'Лимит целей', value: `До ${artifactTargetLimit(item.itemLevel)} кубов` },
+          ...effectRows(effect.element),
+        ];
+      }
+      rows.push({ label: 'Заряды', value: String(artifactCharges(effect.kind, item.itemLevel)) });
+      if (effect.kind === 'damageBoost') rows.push({ label: 'Урон оружия', value: `×${effect.multiplier}` });
+      if (effect.kind === 'reflect') rows.push(
+        { label: 'Перенаправляет', value: `${Math.round(effect.fraction * 100)}% урона` },
+        { label: 'Получает', value: `${Math.round((1 - effect.fraction) * 100)}% урона` },
+      );
+      if (effect.kind === 'lifesteal') rows.push({ label: 'Лечит на', value: `${Math.round(effect.fraction * 100)}% урона атаки` });
+      return rows;
+    }
+    case 'weapon': {
+      const a = equipmentAbility(item);
       const lvl = Math.min(item.itemLevel, COMBAT.weaponLevels.max);
-      const rows: StatRow[] = [{ label: 'Уровень', value: item.kind === 'weapon' ? `${lvl} / ${COMBAT.weaponLevels.max}` : String(item.itemLevel) }];
-      if (item.kind === 'weapon' && lvl >= 2) rows.push({ label: 'Свойства', value: weaponPerkText(item.id, item.pattern ?? 'carry', lvl) });
-      if (item.kind === 'weapon') rows.push({ label: 'Ячейки камней', value: `${item.gemSlots} / ${COMBAT.gemCells.max}` });
+      const rows: StatRow[] = [{ label: 'Уровень', value: `${lvl} / ${COMBAT.weaponLevels.max}` }];
+      const perk = weaponPerk(item);
+      const properties = perkDescription(perk, a.damage);
+      if (properties) rows.push({ label: 'Свойства', value: properties });
+      rows.push({ label: 'Ячейки камней', value: `${item.gemSlots} / ${COMBAT.gemCells.max}` });
       // урон и число ударов — с учётом свойства уровня, как в бою
       const strike = weaponStrike(item);
       if (a.damage > 0 && a.type !== 'ApplyEffect') rows.push({ label: 'Урон', value: `${round1(a.damage * strike.multiplier)}${strike.hits > 1 ? ` × ${strike.hits} удара за ход` : ''}`, color: '#c0281e' });
-      if (item.kind === 'weapon') rows.push({ label: 'Удар', value: `${PATTERN_LABEL[item.pattern ?? 'carry']}: ${patternDescription(item.pattern ?? 'carry')}` });
+      rows.push({ label: 'Удар', value: `${PATTERN_LABEL[item.pattern ?? 'carry']}: ${patternDescription(item.pattern ?? 'carry', perk)}` });
       rows.push({ label: 'Кулдаун', value: turns(Math.max(1, a.cooldown)) });
       if (a.staminaCost) rows.push({ label: 'Выносливость', value: String(a.staminaCost) });
       if (a.manaCost) rows.push({ label: 'Мана', value: String(a.manaCost) });
@@ -122,7 +167,7 @@ export function itemRows(item: Item): StatRow[] {
       return rows;
     }
     case 'gem':
-      return item.effects.flatMap(effectRows);
+      return item.effects.flatMap((id) => effectRows(id));
     case 'bag':
       return [{ label: 'Слотов', value: String(item.capacity) }];
     case 'potion':
@@ -152,48 +197,51 @@ export const PATTERN_LABEL: Record<WeaponPattern, string> = {
   cleave: 'Рубящий',
   pierce: 'Колющий',
   split: 'Раскалывающий',
+  sweep: 'Размашистый',
   crush: 'Дробящий',
 };
 
 /** Куда идёт урон сверх прочности куба — одной строкой для подсказки. */
-export function patternDescription(p: WeaponPattern): string {
-  const c = COMBAT.patterns;
+export function patternDescription(p: WeaponPattern, perk: WeaponPerk = {}): string {
   switch (p) {
     case 'precise':
-      return `броня действует на ${Math.round((1 - c.precise.armorIgnore) * 100)}%; остаток — вглубь столбика, до конца`;
+    case 'pierce': {
+      const depth = chainDepth(p, perk);
+      const behind = depth === Infinity ? 'до конца столбика' : `до ${depth} кл. за целью`;
+      const reach = p === 'pierce' ? `минует до ${bypassFor(p)} кубов перед целью; ` : '';
+      return `${reach}остаток идёт вглубь, ${behind}`;
+    }
     case 'cleave':
-      return 'остаток — передним кубам соседних столбиков по ряду';
-    case 'pierce':
-      return `остаток — вглубь столбика, до ${c.pierce.depth} кубов`;
+      return `по ${perk.radius ?? 1} кл. влево и вправо от цели`;
     case 'split':
-      return 'остаток — в куб за целью и в соседний столбик';
+    case 'sweep': {
+      const line = p === 'split' ? 'по одной клетке вверх и вниз' : 'по одной клетке влево и вправо';
+      return perk.behind ? `${line}; позади ещё ${perk.behind} ряда по 3 куба` : line;
+    }
     case 'crush':
-      return 'остаток — крестом по передней грани и в куб за целью';
+      return `крест радиусом ${perk.radius ?? 1} кл.${perk.behind ? '; ещё куб прямо позади' : ''}`;
     default:
       return 'остаток — в следующий куб по фокусу атаки';
   }
 }
 
 /** Свойства уровня оружия одной строкой: «броня не действует, пробивает на 1 клетку вглубь». */
-export function perkDescription(perk: WeaponPerk, pattern: WeaponPattern): string {
+export function perkDescription(perk: WeaponPerk, baseDamage: number): string {
   const parts: string[] = [];
   if (perk.armorIgnore !== undefined) parts.push(perk.armorIgnore >= 1 ? 'броня не действует' : `броня действует на ${Math.round((1 - perk.armorIgnore) * 100)}%`);
-  if (perk.depth) parts.push(pattern === 'pierce' ? `дальность ${perk.depth} клетки` : `пробивает на ${perk.depth} клетку вглубь`);
   if (perk.critMultiplier) parts.push(`крит ×${perk.critMultiplier}`);
   if (perk.hits) parts.push(`${perk.hits} удара за ход`);
-  if (perk.damageMultiplier) parts.push(`урон удара ×${perk.damageMultiplier}`);
-  if (perk.sidesY) parts.push('соседи сверху и снизу тоже');
-  if (perk.bothSides) parts.push('вбок в обе стороны');
-  if (perk.diagonals) parts.push('крест и диагонали (3×3)');
-  if (perk.behind && (perk.behind > 1 || pattern === 'cleave')) parts.push(perk.behind > 1 ? `${perk.behind} клетки позади` : 'и куб позади');
+  if (perk.damageMultiplier !== undefined) parts.push(`базовый урон удара ${round1(baseDamage * perk.damageMultiplier)}`);
   if (perk.stun) parts.push(`оглушение ${Math.round(perk.stun * 100)}%`);
-  return parts.join(', ') || '—';
+  return parts.join(', ');
 }
 
-/** Свойства уровня level у оружия itemId (ур. 1 — без свойств). */
+/** Схема и свойства оружия на выбранном уровне. */
 export function weaponPerkText(itemId: string, pattern: WeaponPattern, level: number): string {
-  const p = level >= 2 ? COMBAT.weaponLevels.perks[itemId]?.[level - 2] : undefined;
-  return p ? perkDescription(p, pattern) : 'без свойств';
+  const p = weaponPerk({ id: itemId, itemLevel: level });
+  const item = getItem(itemId);
+  const extra = item.kind === 'weapon' ? perkDescription({ armorIgnore: pattern === 'precise' ? COMBAT.patterns.precise.armorIgnore : undefined, ...p }, item.ability.damage) : '';
+  return [patternDescription(pattern, p), extra].filter(Boolean).join('; ');
 }
 
 /** «Ловкость отключена», «Интеллект отключён» — стата перешла порог в бою. */

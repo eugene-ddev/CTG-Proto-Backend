@@ -45,7 +45,6 @@ echo
 echo "== Настройки сервера (Enter — оставить значение в скобках)"
 DOMAIN=$(ask "Домен" "$(current_var DOMAIN | grep . || echo theruiners.tech)")
 GAME_PATH=$(ask "Папка игры" "$(current_var GAME_PATH | grep . || echo /ctg)")
-CTG_DEBUG=$(ask "Режим отладки (true/false)" "$(current_var CTG_DEBUG | grep . || echo false)")
 CONSOLE_USER=$(ask "Логин консоли Nakama" "$(current_var CONSOLE_USER | grep . || echo admin)")
 read -r -s -p "Пароль консоли (Enter — сгенерировать, «-» — не менять): " CONSOLE_PASSWORD
 echo
@@ -77,7 +76,6 @@ done
 echo "== $BACK: настройки сервера"
 gh variable set DOMAIN --env "$ENV" -R "$BACK" --body "$DOMAIN"
 gh variable set GAME_PATH --env "$ENV" -R "$BACK" --body "$GAME_PATH"
-gh variable set CTG_DEBUG --env "$ENV" -R "$BACK" --body "$CTG_DEBUG"
 gh variable set CONSOLE_USER --env "$ENV" -R "$BACK" --body "$CONSOLE_USER"
 [ -z "$CONSOLE_PASSWORD" ] || gh secret set CONSOLE_PASSWORD --env "$ENV" -R "$BACK" --body "$CONSOLE_PASSWORD"
 if [ "$TG_CHAT_ID" = "-" ]; then

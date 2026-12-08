@@ -5,32 +5,26 @@
   "damageType": "Fire",
   "duration": 3,
   "interval": 1,
-  "damagePerTick": 30,
-  "spreadChance": 0.3,
-  "maxStacks": 3,
-  "removes": [
-   "freeze"
-  ]
+  "damagePerTick": 60,
+  "maxStacks": 3
  },
  "poison": {
   "kind": "Poison",
   "name": "Яд",
   "damageType": "Poison",
-  "duration": 5,
+  "duration": 3,
   "interval": 1,
   "damagePerTick": 40,
-  "statMultiplier": 0.7,
+  "statMultiplier": 0.3,
   "maxStacks": 3
  },
  "freeze": {
   "kind": "Freeze",
   "name": "Лёд",
   "damageType": "Ice",
-  "duration": 2,
-  "interval": 1,
-  "damagePerTick": 10,
-  "durabilityMultiplier": 0.5,
-  "statDisabled": true,
+  "duration": 3,
+  "durabilityCap": 1,
+  "damageOnExpire": 30,
   "maxStacks": 1
  },
  "shield": {

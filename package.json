@@ -1,6 +1,6 @@
 {
   "name": "ctg-proto-backend",
-  "version": "0.8.15",
+  "version": "0.8.51",
   "private": true,
   "type": "module",
   "scripts": {

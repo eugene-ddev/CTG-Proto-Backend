@@ -45,7 +45,6 @@ jobs:
           # настройки сервера — явным списком (новая настройка: добавить сюда, в цикл ниже и в deploy/lib.sh)
           DOMAIN: ${{ vars.DOMAIN }}
           GAME_PATH: ${{ vars.GAME_PATH }}
-          CTG_DEBUG: ${{ vars.CTG_DEBUG }}
           CONSOLE_USER: ${{ vars.CONSOLE_USER }}
           CONSOLE_PASSWORD: ${{ secrets.CONSOLE_PASSWORD }}
           CONSOLE_SIGNING_KEY: ${{ secrets.CONSOLE_SIGNING_KEY }}
@@ -60,7 +59,7 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           : > ctg.env
-          for key in DOMAIN GAME_PATH CTG_DEBUG CONSOLE_USER CONSOLE_PASSWORD CONSOLE_SIGNING_KEY SERVER_KEY HTTP_KEY SESSION_KEY REFRESH_KEY TG_BOT_TOKEN TG_CHAT_ID; do
+          for key in DOMAIN GAME_PATH CONSOLE_USER CONSOLE_PASSWORD CONSOLE_SIGNING_KEY SERVER_KEY HTTP_KEY SESSION_KEY REFRESH_KEY TG_BOT_TOKEN TG_CHAT_ID; do
             if [ -n "${!key}" ]; then printf '%s=%s\n' "$key" "${!key}" >> ctg.env; fi
           done
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 \

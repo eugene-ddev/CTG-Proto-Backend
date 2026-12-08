@@ -1,10 +1,11 @@
 import { protectedRpc } from '@lib/protectedRpc'
 import { GRPCErrorCode, makeErrorResponse } from '@lib/response'
-import { isDebugMode } from '@lib/debug'
 import { applyAction, isAction, isDebugAction, isServerSeeded, stateHash, type ActionCall } from '@shared/core/actions'
 import { normalizeState } from '@shared/core/state'
+import { readProfile } from '../../entities/Arena/profile'
 import { readOrCreatePlayer } from '../../entities/Player/storage'
 import { commitPlayer } from '../../entities/Player/commit'
+import { readDevTools } from '../../entities/Player/devTools'
 
 interface IActPayload {
   rev: number
@@ -27,12 +28,18 @@ export const actRpc = protectedRpc('player/act', (userId, payload, ctx, logger, 
 
   const stored = readOrCreatePlayer(nk, userId)
   const currentState = normalizeState(stored.record.state)
+  const exitAction = input.actions.find((call) => call?.name === 'endRun' || call?.name === 'surrenderRun')
+  const pvpExit = exitAction && currentState.arenaRun?.mode === 'players' ? currentState.arenaRun : undefined
   if (stored.record.rev !== input.rev) {
     logger.info(`[player/act] Conflict user=${userId} client=${input.rev} server=${stored.record.rev}`)
-    return JSON.stringify({ ok: false, reason: 'conflict', state: currentState, rev: stored.record.rev })
+    return JSON.stringify({ ok: false, reason: 'conflict', state: currentState, rev: stored.record.rev, arena: exitAction ? readProfile(nk, userId) : undefined })
+  }
+  // Сначала сервер подтверждает итог предыдущего боя и лут. Выход — отдельная операция с рейтингом.
+  if (pvpExit && input.actions.length !== 1) {
+    return JSON.stringify({ ok: false, reason: 'rejected', action: exitAction?.name, state: currentState, rev: stored.record.rev })
   }
 
-  const debug = isDebugMode(ctx)
+  const debug = input.actions.some((call) => isDebugAction(String(call && call.name))) && readDevTools(nk, userId).debug
   const serverNow = Date.now()
   let state = currentState
   let seededByServer = false
@@ -52,7 +59,7 @@ export const actRpc = protectedRpc('player/act', (userId, payload, ctx, logger, 
   }
 
   const record = { ...stored.record, state, rev: stored.record.rev + 1, updatedAt: serverNow }
-  const committed = commitPlayer(nk, logger, userId, ctx.username || '', record, stored.version)
+  const committed = commitPlayer(nk, logger, userId, ctx.username || '', record, stored.version, pvpExit)
   logger.info(`[player/act] Applied user=${userId} actions=${input.actions.map((call) => call.name).join(',')} rev=${record.rev}`)
-  return JSON.stringify({ ok: true, rev: record.rev, hash: stateHash(state), state: seededByServer ? state : undefined, arena: committed.arena })
+  return JSON.stringify({ ok: true, rev: record.rev, hash: stateHash(state), state: seededByServer || pvpExit ? state : undefined, arena: committed.arena })
 })

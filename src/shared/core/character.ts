@@ -3,7 +3,7 @@
 import { COMBAT, getBlueprint, getItem, hasItem, maxStackOf as stackOf, weaponStrike } from '../data/catalog';
 import { weaponLevelName } from '../data/weaponLooks';
 import { resolveSkin } from '../data/skins';
-import { STATS, type CharacterBlueprint, type EquipmentItem, type Item, type Stat } from '../data/types';
+import { ARTIFACT_TRIGGERS, STATS, type ArtifactSettings, type CharacterBlueprint, type EquipmentItem, type Item, type Stat } from '../data/types';
 import { disassemblyRefund } from './craft';
 import { addCubes, addItem, uid, type CharacterState, type EquippedItem, type InventoryEntry, type PlayerState } from './state';
 
@@ -220,12 +220,15 @@ function putBack(s: PlayerState, it: EquippedItem | null): PlayerState {
   return { ...s, inventory: [...s.inventory, { uid: it.uid, itemId: it.itemId, count: 1, ...lv(it) }] };
 }
 
-/** Боец в серии арены: снаряжение и рюкзак меняются только между боями, из рюкзака (core/arena). */
-const busy = (s: PlayerState, charUid: string) => s.arenaRun?.charUid === charUid && (s.arenaRun.wins > 0 || s.arenaRun.inBattle);
+/** Снаряжение бойца можно менять из рюкзака между боями. В PvP ограничение действует уже с вызова соперника. */
+export function inRun(s: PlayerState, charUid: string): boolean {
+  const run = s.arenaRun;
+  return run?.charUid === charUid && (run.mode === 'players' || run.wins > 0 || run.inBattle);
+}
 
 function updateCharacter(s: PlayerState, charUid: string, fn: (c: CharacterState, s: PlayerState) => [CharacterState, PlayerState] | null, allowInRun = false): PlayerState | null {
   const c = s.characters.find((x) => x.uid === charUid);
-  if (!c || (!allowInRun && busy(s, charUid))) return null;
+  if (!c || (!allowInRun && inRun(s, charUid))) return null;
   const r = fn(c, s);
   if (!r) return null;
   const [nc, ns] = r;
@@ -403,9 +406,46 @@ export function takeFromBag(s: PlayerState, charUid: string, cell: number): Play
   });
 }
 
+/** Перенести всё содержимое рюкзака в инвентарь одним действием. */
+export function takeAllFromBag(s: PlayerState, charUid: string): PlayerState | null {
+  return updateCharacter(s, charUid, (c, st) => {
+    const slots = bagSlots(c);
+    if (!slots.some(Boolean)) return null;
+    return [{ ...c, bag: slots.map(() => null) }, emptyBag(st, slots)];
+  });
+}
+
 /** Сохранить порядок атаки блоков противника. */
 export function setCharacterTarget(s: PlayerState, charUid: string, target: Stat[]): PlayerState | null {
   return updateCharacter(s, charUid, (c, st) => [{ ...c, target: [...target] }, st], true);
+}
+
+export function artifactSettingsOf(
+  c: { blockStats: readonly Stat[]; artifactSettings?: CharacterState['artifactSettings'] },
+  slot: number,
+): ArtifactSettings {
+  const configured = c.artifactSettings?.[slot];
+  if (configured && c.blockStats.includes(configured.stat)) {
+    return { trigger: configured.trigger, stat: configured.stat };
+  }
+  const counts = Object.fromEntries(STATS.map((stat) => [stat, 0])) as Record<Stat, number>;
+  for (const stat of c.blockStats) counts[stat]++;
+  const stat = STATS.reduce((best, next) => counts[next] > counts[best] ? next : best);
+  return { trigger: 'first', stat };
+}
+
+export function setArtifactSettings(s: PlayerState, charUid: string, slot: number, settings: ArtifactSettings): PlayerState | null {
+  if (s.arenaRun?.charUid === charUid && s.arenaRun.inBattle) return null;
+  if (!ARTIFACT_TRIGGERS.includes(settings.trigger) || !STATS.includes(settings.stat)) return null;
+  return updateCharacter(s, charUid, (c, st) => {
+    const bp = getBlueprint(c.blueprintId) as CharacterBlueprint;
+    if (bp.slots[slot]?.type !== 'Artifact' || !c.blockStats.includes(settings.stat)) return null;
+    const equipped = c.equipment[slot];
+    const item = equipped && getItem(equipped.itemId);
+    if (item?.kind !== 'artifact' || !item.artifact) return null;
+    const { trigger, stat } = settings;
+    return [{ ...c, artifactSettings: { ...c.artifactSettings, [slot]: { trigger, stat } } }, st];
+  }, true);
 }
 
 /** Выбрать скин, существующий для чертежа этого персонажа. */
@@ -430,7 +470,7 @@ export function characterRefund(c: CharacterState): number {
 /** Разобрать: половина живых кубов, снаряжение — в инвентарь. */
 export function disassembleCharacter(s: PlayerState, charUid: string): PlayerState | null {
   const c = s.characters.find((x) => x.uid === charUid);
-  if (!c || busy(s, charUid)) return null;
+  if (!c || inRun(s, charUid)) return null;
   let next: PlayerState = addCubes({ ...s, characters: s.characters.filter((x) => x.uid !== charUid) }, characterRefund(c));
   for (const it of c.equipment) next = putBack(next, it);
   next = emptyBag(next, c.bag);

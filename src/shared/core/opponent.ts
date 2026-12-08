@@ -4,8 +4,8 @@
 // - OPPONENT_PRESETS — пресеты Sandbox Arena клиента (Data/Sandbox/Characters), для тестов и сравнения.
 // Кубы раскладываются по блокам чертежа подряд, в порядке стат (SandboxCharacterConfig.ResolveBlockTypes).
 import { weaponLevelName } from '../data/weaponLooks';
-import { BLUEPRINTS, COMBAT, ITEMS, OPPONENTS, getBlueprint, getItem, outOfRotation } from '../data/catalog';
-import { STATS, type BagItem, type CharacterBlueprint, type EffectId, type EquipmentItem, type GemItem, type OpponentsConfig, type Stat } from '../data/types';
+import { BLUEPRINTS, COMBAT, ITEMS, OPPONENTS, equipmentAbility, getBlueprint, getItem, outOfRotation } from '../data/catalog';
+import { STATS, type ArtifactSettings, type CharacterBlueprint, type EffectId, type EquipmentItem, type GemItem, type OpponentsConfig, type Stat } from '../data/types';
 import { DEFAULT_TARGET, createFighter, digGoal, type FighterInput } from './battle';
 import { layeredStats } from './layout';
 import { createRng } from './rng';
@@ -67,14 +67,14 @@ export interface Opponent extends FighterInput {
   seed: number;
   /** Пресет или «чертёж/главная стата» у сгенерированного — чтобы «Другой противник» не повторял. */
   presetId: string;
-  /** Подпись под именем: чертёж, стата, уровень, камни, рюкзак. */
-  pattern: string;
   /** Уровень оружия по слотам (для показа). */
   weaponLevels: Array<number | null>;
-  /** Надетый рюкзак (id) и его содержимое — лут вместе с оружием. */
-  rucksack: string | null;
+  /** Модель встроенного рюкзака (id). Его содержимое входит в лут. */
+  rucksack: string;
   bag: OpponentBagEntry[];
 }
+
+const BOT_RUCKSACK = 'rucksack';
 
 /** Собрать противника из пресета. */
 export function opponentFromPreset(p: OpponentPreset, seed = 0): Opponent {
@@ -85,7 +85,6 @@ export function opponentFromPreset(p: OpponentPreset, seed = 0): Opponent {
   const slots = bp.kind === 'character' ? bp.slots : [];
   const equipment: Array<EquipmentItem | null> = slots.map(() => null);
   const weaponLevels: Array<number | null> = slots.map(() => null);
-  const gemNames: string[] = [];
   for (const [k, w] of Object.entries(p.weapons)) {
     const i = Number(k);
     const base = getItem(w.itemId) as EquipmentItem;
@@ -95,19 +94,17 @@ export function opponentFromPreset(p: OpponentPreset, seed = 0): Opponent {
     const gemIds = (w.gems ?? []).flatMap((effect) => ITEMS.filter((it) => it.kind === 'gem' && it.effects.includes(effect)).slice(0, 1).map((it) => it.id));
     equipment[i] = { ...base, name: weaponLevelName(base.name, level), itemLevel: level, ability, ...(gemIds.length ? { gemSlots: Math.max(base.gemSlots, gemIds.length), gems: gemIds } : {}) };
     weaponLevels[i] = level;
-    if (w.gems?.length) gemNames.push(`${base.name}: камень ${w.gems.map((g) => (g === 'burn' ? 'огня' : g === 'poison' ? 'яда' : 'льда')).join(', ')}`);
   }
   return {
     seed,
     presetId: p.id,
     name: p.name,
-    pattern: [bp.name, ...gemNames].join(' · '),
     blueprintId: p.blueprintId,
     blockStats,
     equipment,
     target: p.target,
     weaponLevels,
-    rucksack: null,
+    rucksack: BOT_RUCKSACK,
     bag: [],
   };
 }
@@ -116,9 +113,6 @@ export function opponentFromPreset(p: OpponentPreset, seed = 0): Opponent {
 
 const MAIN_TITLE: Record<Stat, string> = {
   Strength: 'силач', Dexterity: 'ловкач', Intelligence: 'маг', Armor: 'танк', Stamina: 'стайер', Luck: 'везунчик',
-};
-const STAT_NAME: Record<Stat, string> = {
-  Strength: 'Сила', Dexterity: 'Ловкость', Intelligence: 'Интеллект', Armor: 'Броня', Stamina: 'Выносливость', Luck: 'Удача',
 };
 
 // оружие вне ротации (combat.json → outOfRotation) ботам не выдаётся
@@ -181,7 +175,7 @@ function layBlocks(bp: CharacterBlueprint, counts: Record<Stat, number>, order: 
   return bp.blocks.map((_, i) => plan.get(i) ?? 'Stamina'); // недобор — выносливостью, как в пресетах
 }
 
-function withGems(base: EquipmentItem, level: number, d: DrawSource): { item: EquipmentItem; gems: GemItem[] } {
+function withGems(base: EquipmentItem, level: number, d: DrawSource): EquipmentItem {
   const pool = ITEMS.filter((i): i is GemItem => i.kind === 'gem');
   // ячеек у оружия бота — из мешка, 0 … уровень − 1 (у игрока ячейки создаёт ювелирный набор)
   const cells = drawInt(d, 'bot.cells', 0, gemSlotsAt(level));
@@ -189,7 +183,7 @@ function withGems(base: EquipmentItem, level: number, d: DrawSource): { item: Eq
   const ability = { ...base.ability, effects: [...base.ability.effects, ...gems.flatMap((g) => g.effects)] };
   // камни остаются в оружии: победитель забирает его вместе с ними
   const ids = [...new Set(gems.map((g) => g.id))];
-  return { item: { ...base, name: weaponLevelName(base.name, level), itemLevel: level, gemSlots: gems.length, ability, ...(ids.length ? { gems: ids } : {}) }, gems };
+  return { ...base, name: weaponLevelName(base.name, level), itemLevel: level, gemSlots: gems.length, ability, ...(ids.length ? { gems: ids } : {}) };
 }
 
 export interface GenerateOpts {
@@ -257,19 +251,17 @@ export function buildOpponent(seed: number, playerLevel: number, category?: numb
   // снаряжение: оружие главной статы в каждую руку, артефакты — с шансом
   const equipment: Array<EquipmentItem | null> = bp.slots.map(() => null);
   const weaponLevels: Array<number | null> = bp.slots.map(() => null);
-  const gemNotes: string[] = [];
-  // артефакты с маной — только если включено (opponents.json → allowMana; пока выключено, 0.0.69)
   let arts = artifacts().filter((a) => cfg.allowMana !== false || a.ability.manaCost <= 0);
+  const artifactTriggers = new Map<number, ArtifactSettings['trigger']>();
   bp.slots.forEach((slot, i) => {
     if (slot.type === 'Hand') {
-      const { item, gems } = withGems(d.pick(`bot.weapon.${main}`, mainWeapons, (w) => w.id), level, d);
-      equipment[i] = item;
+      equipment[i] = withGems(d.pick(`bot.weapon.${main}`, mainWeapons, (w) => w.id), level, d);
       weaponLevels[i] = level;
-      for (const g of gems) gemNotes.push(g.name.replace(/^камень\s+/i, '').toLowerCase());
-    } else if (slot.type === 'Artifact' && arts.length && d.chance('bot.artifact', cfg.artifactChance)) {
+    } else if (slot.type === 'Artifact' && artifactTriggers.size < cfg.maxArtifacts && arts.length && d.chance('bot.artifact', cfg.artifactChance)) {
       const a = d.pick('bot.artifactItem', arts, (x) => x.id);
       arts = arts.filter((x) => x !== a); // один артефакт — один раз
       equipment[i] = a;
+      artifactTriggers.set(i, artifactTriggers.size ? 'half' : 'first');
     }
   });
 
@@ -277,23 +269,25 @@ export function buildOpponent(seed: number, playerLevel: number, category?: numb
   const need: Partial<Record<Stat, number>> = {};
   const raise = (s: Stat, n: number) => (need[s] = Math.max(need[s] ?? 0, Math.ceil(n)));
   let manaCost = 0;
-  for (const e of equipment) {
-    if (!e) continue;
+  equipment.forEach((e, i) => {
+    if (!e) return;
     raise(e.scalingStat, e.minStatRequired - (bp.baseStats[e.scalingStat] ?? 0));
-    manaCost = Math.max(manaCost, e.ability.manaCost);
+    manaCost += equipmentAbility(e, artifactTriggers.get(i)).manaCost;
+  });
+  if (manaCost > 0) {
+    const intelligence = Math.max(1, Math.ceil(manaCost - (bp.baseStats.Intelligence ?? 0)));
+    raise('Intelligence', intelligence);
+    raise(main, intelligence + 1);
   }
-  if (manaCost > 0) raise('Intelligence', manaCost * cfg.manaCastsReserve - (bp.baseStats.Intelligence ?? 0));
   const counts = distributeCubes(bp.blocks.length, main, need, d, cfg);
 
-  // рюкзак: зелья под свои статы, иногда запасное оружие
-  // боты носят обычный рюкзак: большие — только у игрока (собираются по чертежу)
-  const bags = ITEMS.filter((i): i is BagItem => i.kind === 'bag' && i.slot === 'Rucksack' && i.id === 'rucksack');
-  let rucksack: string | null = null;
+  // Рюкзак встроен; случайным остаётся запасное оружие внутри.
+  const rucksack = getItem(BOT_RUCKSACK);
   const bag: OpponentBagEntry[] = [];
-  if (bags.length && d.chance('bot.rucksack', cfg.rucksackChance)) {
-    const r = d.pick('bot.rucksackItem', bags, (b) => b.id);
-    rucksack = r.id;
-    const n = Math.min(r.capacity, drawInt(d, 'bot.bagItems', cfg.bagItems[0], cfg.bagItems[1]));
+  if (rucksack.kind === 'bag' && d.chance('bot.rucksack', cfg.rucksackChance)) {
+    // Сохраняем порядок бросков для ранее начатых серий.
+    d.pick('bot.rucksackItem', [rucksack], (b) => b.id);
+    const n = Math.min(rucksack.capacity, drawInt(d, 'bot.bagItems', cfg.bagItems[0], cfg.bagItems[1]));
     for (let k = 0; k < n; k++) {
       if (d.chance('bot.spareWeapon', cfg.spareWeaponChance)) bag.push({ itemId: d.pick(`bot.spare.${main}`, mainWeapons, (w) => w.id).id, count: 1 });
     }
@@ -301,23 +295,27 @@ export function buildOpponent(seed: number, playerLevel: number, category?: numb
 
   // раскладка слоями: один из вариантов конфига (броня спереди, «стеклянная пушка» и т.д.)
   const layers = COMBAT.layout.bots.length ? d.pick('bot.layout', COMBAT.layout.bots, (v) => v.join('>')) : COMBAT.layout.autoBuild;
-  const hasMana = equipment.some((e) => e && e.ability.manaCost > 0);
+  const hasMana = manaCost > 0;
+  const target = player ? botTarget(player) : [...DEFAULT_TARGET];
+  const artifactSettings: Partial<Record<number, ArtifactSettings>> = {};
+  if (artifactTriggers.size) {
+    const triggerStat = DEFAULT_TARGET.find((stat) => stat !== 'Intelligence' && counts[stat] > 0) ?? main;
+    for (const [slot, trigger] of artifactTriggers) {
+      artifactSettings[slot] = { trigger, stat: triggerStat };
+    }
+  }
   const name = `${bp.name}-${MAIN_TITLE[main]}${hasMana ? '-маг' : ''}`;
   return {
     seed,
     presetId: `${bp.id}/${main}`,
     name: name[0].toUpperCase() + name.slice(1),
-    pattern: [
-      `${STAT_NAME[main]} · оружие ур. ${level}`,
-      ...(gemNotes.length ? [`камни: ${[...new Set(gemNotes)].join(', ')}`] : []),
-      rucksack ? `рюкзак: ${bag.length}` : 'без рюкзака',
-    ].join(' · '),
     blueprintId: bp.id,
     blockStats: layBlocks(bp, counts, layers),
     equipment,
-    target: player ? botTarget(player) : [...DEFAULT_TARGET],
+    target,
+    ...(artifactTriggers.size ? { artifactSettings } : {}),
     weaponLevels,
-    rucksack,
+    rucksack: rucksack.id,
     bag,
   };
 }

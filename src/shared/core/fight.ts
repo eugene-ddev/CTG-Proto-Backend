@@ -1,18 +1,16 @@
 // Бой серии по данным из состояния — одинаково считается в браузере (показ) и на сервере (итог).
 // Противник и зерно боя лежат в arenaRun (их выбирает сервер), боец — в characters; от игрока в бой попадает
-// только ввод: когда он нажал артефакт и на каком ходу сдался. Итог боя клиент не присылает — его даёт пересчёт.
-import { getBlueprint, hasItem } from '../data/catalog';
+// только ход сдачи. Итог боя, включая артефакты, даёт серверный пересчёт.
+import { COMBAT, OPPONENTS, getBlueprint, hasItem } from '../data/catalog';
 import type { CharacterBlueprint, EquipmentItem } from '../data/types';
 import { enemyLoot, finishFight, opponentDraws, type FightOutcome, type FightResult, type LootEntry, type RivalInfo } from './arena';
-import { createBattle, step, useArtifact, MAX_TURNS, type BattleState, type FighterInput } from './battle';
+import { createBattle, step, type BattleState, type FighterInput } from './battle';
 import { itemOf } from './character';
 import { generateOpponent, playerWeaponLevel, type Opponent } from './opponent';
 import type { CharacterState, PlayerState } from './state';
 
 /** Ввод игрока за бой. */
 export interface FightInputs {
-  /** Артефакты: slot нажат после after ходов (step) с начала боя. */
-  artifacts?: Array<{ after: number; slot: number }>;
   /** Сдался или вышел после стольких ходов; нет — бой до конца. */
   stopAfter?: number;
 }
@@ -27,6 +25,7 @@ export function fighterInputOf(c: CharacterState): FighterInput {
     brokenBlocks: c.brokenBlocks,
     equipment: c.equipment.map((e) => (e && hasItem(e.itemId) ? (itemOf(e) as EquipmentItem) : null)),
     target: c.target,
+    artifactSettings: c.artifactSettings,
   };
 }
 
@@ -42,11 +41,11 @@ export function rivalOpponent(rival: RivalInfo, seed: number): Opponent {
     brokenBlocks: [],
     equipment,
     target: snap.target,
+    artifactSettings: snap.artifactSettings,
     seed,
     presetId: `player:${rival.userId}`,
-    pattern: `${snap.charName} · рейтинг ${rival.rating}`,
     weaponLevels: equipment.map((e) => (e && 'itemLevel' in e ? e.itemLevel : null)),
-    rucksack: snap.rucksack,
+    rucksack: snap.rucksack ?? COMBAT.characterUpgrades.rucksackLevels[0].itemId,
     bag: snap.bag.filter((e) => hasItem(e.itemId) && e.count > 0),
   };
 }
@@ -70,6 +69,7 @@ export function fightSetup(s: PlayerState): FightSetup | null {
     exactLevel: !!run.opp.exact,
     category,
     player: me,
+    cfg: { ...OPPONENTS, allowMana: run.opp.allowMana ?? false },
     draws: opponentDraws(run.opp),
   });
   return { char, me, opp };
@@ -80,30 +80,20 @@ export function createRunBattle(s: PlayerState): { setup: FightSetup; battle: Ba
   const run = s.arenaRun;
   const setup = fightSetup(s);
   if (!run || !setup || !run.inBattle || run.battleSeed === undefined) return null;
-  return { setup, battle: createBattle(run.battleSeed, setup.me, setup.opp) };
+  return { setup, battle: createBattle(run.battleSeed, setup.me, setup.opp, run.firstTurn) };
 }
 
-/**
- * Пересчитать бой с вводом игрока. Порядок как в сцене боя: артефакт, нажатый после n ходов, срабатывает
- * перед ходом n + 1; ввод, который сейчас невозможен (кулдаун, мана), пропускается.
- */
+/** Пересчитать бой до победы, поражения или хода сдачи. */
 export function replayFight(s: PlayerState, inputs: FightInputs): { setup: FightSetup; battle: BattleState; result: FightResult } | null {
   const made = createRunBattle(s);
   if (!made) return null;
   const b = made.battle;
-  const uses = (inputs.artifacts ?? []).filter((u) => u && Number.isInteger(u.after) && Number.isInteger(u.slot)).slice(0, MAX_TURNS * 4);
   const stop = inputs.stopAfter === undefined ? Infinity : Math.max(0, Math.floor(inputs.stopAfter));
   let steps = 0;
-  const useAt = (n: number) => {
-    for (const u of uses) if (u.after === n) useArtifact(b, 'player', u.slot);
-  };
   while (!b.over && steps < stop) {
-    useAt(steps);
-    if (b.over) break;
     step(b);
     steps++;
   }
-  useAt(steps);
   // сдался или вышел до конца боя — поражение с теми кубами, что разбиты к этому ходу
   const win = !!b.over && b.over.winner === 'player' && steps <= stop;
   const result: FightResult = {

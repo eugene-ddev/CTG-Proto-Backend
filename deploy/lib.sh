@@ -20,7 +20,7 @@ env_value() {
 
 # Настройки, которые можно задать из GitHub (окружение production, см. deploy/github-env.sh).
 # POSTGRES_PASSWORD — только на сервере: Postgres берёт пароль один раз, при создании базы.
-GITHUB_ENV_KEYS="DOMAIN GAME_PATH CTG_DEBUG CONSOLE_USER CONSOLE_PASSWORD CONSOLE_SIGNING_KEY SERVER_KEY HTTP_KEY SESSION_KEY REFRESH_KEY TG_BOT_TOKEN TG_CHAT_ID"
+GITHUB_ENV_KEYS="DOMAIN GAME_PATH CONSOLE_USER CONSOLE_PASSWORD CONSOLE_SIGNING_KEY SERVER_KEY HTTP_KEY SESSION_KEY REFRESH_KEY TG_BOT_TOKEN TG_CHAT_ID"
 
 # KEY=VALUE в .env (значение — в одинарных кавычках: docker compose не подставляет в нём $)
 put_env() {

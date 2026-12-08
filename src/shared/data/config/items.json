@@ -12,7 +12,7 @@
   "ability": {
    "type": "Attack",
    "cooldown": 2,
-   "staminaCost": 3.0,
+   "staminaCost": 4,
    "manaCost": 0.0,
    "range": 1.0,
    "damage": 240,
@@ -59,7 +59,7 @@
    "staminaCost": 4.0,
    "manaCost": 0.0,
    "range": 1.0,
-   "damage": 220,
+   "damage": 200,
    "effects": []
   },
   "pattern": "crush",
@@ -78,12 +78,12 @@
   "ability": {
    "type": "Attack",
    "cooldown": 1,
-   "staminaCost": 4,
+   "staminaCost": 1,
    "manaCost": 0.0,
    "range": 0.5,
-   "damage": 36,
+   "damage": 19,
    "effects": [],
-   "hits": 2
+   "hits": 3
   },
   "pattern": "precise",
   "blueprintId": "bp-dagger"
@@ -101,13 +101,13 @@
   "ability": {
    "type": "Attack",
    "cooldown": 2,
-   "staminaCost": 5.5,
+   "staminaCost": 5,
    "manaCost": 0.0,
    "range": 1.0,
-   "damage": 262,
+   "damage": 247,
    "effects": []
   },
-  "pattern": "crush",
+  "pattern": "sweep",
   "blueprintId": "bp-hammer"
  },
  {
@@ -153,29 +153,6 @@
   },
   "pattern": "precise",
   "blueprintId": "bp-knife"
- },
- {
-  "id": "magicShieldArtifact",
-  "kind": "artifact",
-  "name": "Артефакт магического щита",
-  "description": "Артефакт магического щита",
-  "slot": "Artifact",
-  "scalingStat": "Intelligence",
-  "minStatRequired": 0,
-  "itemLevel": 1,
-  "gemSlots": 0,
-  "ability": {
-   "type": "ApplyEffect",
-   "cooldown": 2,
-   "staminaCost": 0.0,
-   "manaCost": 3.0,
-   "range": 3.0,
-   "damage": 20,
-   "effects": [
-    "shield"
-   ]
-  },
-  "blueprintId": "bp-magic-shield"
  },
  {
   "id": "pouch",

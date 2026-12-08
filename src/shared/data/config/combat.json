@@ -2,7 +2,6 @@
  "blockDurability": 100,
  "hiddenBlueprints": [
   "bp-gem",
-  "bp-magic-shield",
   "bp-pouch",
   "bp-rucksack",
   "bp-rucksack-large",
@@ -11,7 +10,6 @@
   "bp-potion-flask"
  ],
  "outOfRotation": [
-  "rustySpear",
   "rustyKnife"
  ],
  "bagSize": 10,
@@ -69,7 +67,8 @@
    "armorIgnore": 0.5
   },
   "pierce": {
-   "depth": 2
+   "depth": 1,
+   "bypass": 2
   }
  },
  "layout": {
@@ -126,18 +125,24 @@
   "perks": {
    "rustyDagger": [
     {
-     "armorIgnore": 1,
-     "hits": 3,
-     "damageMultiplier": 0.67
+     "depth": 1
     },
     {
+     "depth": 2,
+     "armorIgnore": 1,
+     "hits": 4,
+     "damageMultiplier": 0.7894736842105263
+    },
+    {
+     "depth": "all",
      "armorIgnore": 1,
      "critMultiplier": 3,
-     "hits": 3,
-     "damageMultiplier": 0.7
+     "hits": 4,
+     "damageMultiplier": 0.8421052631578947
     }
    ],
    "rustyKnife": [
+    {},
     {
      "armorIgnore": 1
     },
@@ -147,49 +152,57 @@
     }
    ],
    "rustySword": [
+    {},
     {
-     "sidesY": true
+     "radius": 2
     },
     {
-     "sidesY": true,
-     "behind": 1
+     "radius": 3,
+     "staminaCost": 3
     }
    ],
    "rustySpear": [
+    {},
     {
-     "depth": 3
+     "depth": 2
     },
     {
-     "depth": 4,
+     "depth": "all",
      "armorIgnore": 0.5
     }
    ],
    "rustyAxe": [
+    {},
     {
-     "bothSides": true
+     "behind": 1
     },
     {
-     "bothSides": true,
      "behind": 2
     }
    ],
    "rustyClub": [
+    {},
     {
-     "stun": 0.2
+     "behind": 1,
+     "stun": 0.07
     },
     {
-     "stun": 0.35
+     "behind": 1,
+     "radius": 2,
+     "stun": 0.14
     }
    ],
    "rustyHammer": [
+    {},
     {
-     "diagonals": true,
-     "extraShare": 0.15
+     "behind": 1,
+     "extraShare": 0.15,
+     "damageMultiplier": 1.0445344129554657
     },
     {
-     "diagonals": true,
      "behind": 2,
-     "extraShare": 0.15
+     "extraShare": 0.15,
+     "damageMultiplier": 1.1336032388663968
     }
    ]
   }

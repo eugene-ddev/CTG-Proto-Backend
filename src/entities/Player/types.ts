@@ -1,4 +1,5 @@
 import type { PlayerState } from '@shared/core/state'
+import type { DevToolsFlags } from './devTools'
 
 export const PLAYER_COLLECTION = 'player'
 export const PLAYER_STATE_KEY = 'state'
@@ -20,4 +21,5 @@ export interface IPlayerView {
   protocol: number
   shared: { proto: string; digest: string }
   debug: boolean
+  devTools: DevToolsFlags
 }
