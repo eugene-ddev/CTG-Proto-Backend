@@ -1,4 +1,5 @@
-import { activeCharacter, snapshotOf, type FighterSnapshot } from '@shared/core/arena'
+import { activeCharacter, normalizeSnapshot, snapshotOf, type FighterSnapshot } from '@shared/core/arena'
+import { isOnboardingBattleActive } from '@shared/core/onboarding'
 import type { IPlayerRecord } from '../Player/types'
 import { FIGHTER_COLLECTION, FIGHTER_KEY } from './constants'
 
@@ -8,6 +9,8 @@ export interface IFighterRecord {
 }
 
 export function preparePublication(userId: string, record: IPlayerRecord): { record: IPlayerRecord; write?: nkruntime.StorageWriteRequest } {
+  // Пока открыто учебное окно результата, трофеи ещё могут перейти в рюкзак победителя.
+  if (isOnboardingBattleActive(record.state)) return { record }
   const fighter = activeCharacter(record.state)
   const snapshot = fighter ? snapshotOf(fighter) : null
   const key = JSON.stringify(snapshot)
@@ -32,7 +35,7 @@ export function readSnapshots(nk: nkruntime.Nakama, userIds: string[]): { [userI
   const objects = nk.storageRead(userIds.map((userId) => ({ collection: FIGHTER_COLLECTION, key: FIGHTER_KEY, userId })))
   for (const object of objects) {
     const value = JSON.parse(JSON.stringify(object.value)) as IFighterRecord
-    if (value.snapshot) found[object.userId] = value.snapshot
+    if (value.snapshot) found[object.userId] = normalizeSnapshot(value.snapshot)
   }
   return found
 }

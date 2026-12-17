@@ -1,12 +1,9 @@
 // Пресет снаряжения бойца: что в руках и артефактах, какой рюкзак и что в нём лежит.
-// Надеть пресет: каждая вещь берётся из инвентаря (снаряжение — лучшего уровня), чего нет — собирается
-// автосборкой; если чертёж не открыт или ещё ни разу не собран вручную, или не хватает кубов — вещь
-// пропускается, а в отчёте сказано почему. Чистые функции, как и остальное ядро.
+// Каждая вещь берётся из инвентаря (снаряжение — лучшего уровня). Недостающее попадает в отчёт.
 import { getBlueprint, getItem, hasItem, maxStackOf } from '../data/catalog';
-import type { Blueprint, CharacterBlueprint } from '../data/types';
+import type { CharacterBlueprint } from '../data/types';
 import { bagCapacity, characterStats, emptyBag, lv, requirementGap, slotAccepts } from './character';
-import { canAutoCraft, completeCraft, craftCost } from './craft';
-import { cubeCount, takeItems, uid, type CharacterState, type InventoryEntry, type PlayerState } from './state';
+import { itemCount, takeItems, uid, type CharacterState, type InventoryEntry, type PlayerState } from './state';
 
 export interface EquipmentPreset {
   /** itemId по слотам чертежа (руки, артефакты); null — пусто. */
@@ -15,22 +12,18 @@ export interface EquipmentPreset {
   bag: Array<{ itemId: string; count: number } | null>;
 }
 
-export type PresetMiss = 'locked' | 'notLearned' | 'noCubes' | 'stats' | 'noRucksack';
+export type PresetMiss = 'unavailable' | 'stats' | 'noRucksack';
 
 export interface PresetReport {
   /** Взято из инвентаря (itemId, штук). */
   taken: Array<{ itemId: string; count: number }>;
-  /** Собрано автосборкой (itemId, штук, кубов потрачено). */
-  built: Array<{ itemId: string; count: number; cubes: number }>;
   /** Не получилось: что и почему. */
   missing: Array<{ itemId: string; count: number; reason: PresetMiss }>;
 }
 
 export const PRESET_MISS_LABEL: Record<PresetMiss, string> = {
-  locked: 'чертёж не изучен',
-  notLearned: 'чертёж ещё не собран вручную — автосборка недоступна',
-  noCubes: 'не хватает кубов',
-  stats: 'не хватает статов, чтобы надеть',
+  unavailable: 'нет в инвентаре',
+  stats: 'не хватает характеристик, чтобы надеть',
   noRucksack: 'не хватает ячеек рюкзака',
 };
 
@@ -91,29 +84,6 @@ export function clearPreset(s: PlayerState, charUid: string, slot: number): Play
   return withPresets(s, c, list);
 }
 
-/** Вариант чертежа (зелье — стата, камень — стихия), который даёт этот предмет. */
-function variantKeyFor(bp: Blueprint, itemId: string): string | undefined {
-  return 'variants' in bp ? bp.variants.find((v) => v.itemId === itemId)?.key : undefined;
-}
-
-/** Собрать n штук предмета автосборкой. Возвращает новое состояние и сколько собрано; причина — если не всё. */
-function build(s: PlayerState, itemId: string, n: number): { state: PlayerState; made: number; cubes: number; reason?: PresetMiss } {
-  const bpId = hasItem(itemId) ? getItem(itemId).blueprintId : undefined;
-  if (!bpId) return { state: s, made: 0, cubes: 0, reason: 'locked' };
-  const bp = getBlueprint(bpId);
-  if (!s.unlockedBlueprints.includes(bp.id)) return { state: s, made: 0, cubes: 0, reason: 'locked' };
-  if (!canAutoCraft(s, bp.id)) return { state: s, made: 0, cubes: 0, reason: 'notLearned' };
-  let next = s;
-  let made = 0;
-  for (; made < n; made++) {
-    if (cubeCount(next) < craftCost(bp)) return { state: next, made, cubes: made * craftCost(bp), reason: 'noCubes' };
-    const r = completeCraft(next, bp, { manual: false, variantKey: variantKeyFor(bp, itemId), maxStack: maxStackOf });
-    if (!r) return { state: next, made, cubes: made * craftCost(bp), reason: 'noCubes' };
-    next = r.state;
-  }
-  return { state: next, made, cubes: made * craftCost(bp) };
-}
-
 /** Забрать из инвентаря одну вещь снаряжения — лучшего уровня. */
 function takeEquipment(s: PlayerState, itemId: string): [InventoryEntry, PlayerState] | null {
   const level = (e: InventoryEntry) => e.level ?? (getItem(e.itemId) as { itemLevel?: number }).itemLevel ?? 0;
@@ -126,7 +96,7 @@ function takeEquipment(s: PlayerState, itemId: string): [InventoryEntry, PlayerS
 
 /**
  * Надеть пресет: всё надетое и содержимое рюкзака уходит в инвентарь, затем слоты и ячейки
- * заполняются по пресету — из инвентаря, недостающее собирается автосборкой. null — нет пресета или боец в серии.
+ * заполняются по пресету из инвентаря. null — нет пресета или боец в серии.
  */
 export function applyPreset(s0: PlayerState, charUid: string, slot = 0): { state: PlayerState; report: PresetReport } | null {
   const c0 = s0.characters.find((x) => x.uid === charUid);
@@ -134,20 +104,17 @@ export function applyPreset(s0: PlayerState, charUid: string, slot = 0): { state
   if (!c0 || !preset || busy(s0, charUid)) return null;
   const bp = getBlueprint(c0.blueprintId) as CharacterBlueprint;
   const stats = characterStats(bp, c0.blockStats);
-  const report: PresetReport = { taken: [], built: [], missing: [] };
+  const report: PresetReport = { taken: [], missing: [] };
   const note = (list: Array<{ itemId: string; count: number }>, itemId: string, count: number) => {
     if (count <= 0) return;
     const r = list.find((x) => x.itemId === itemId);
     if (r) r.count += count;
     else list.push({ itemId, count });
   };
-  const noteBuilt = (itemId: string, count: number, cubes: number) => {
-    if (count <= 0) return;
-    const r = report.built.find((x) => x.itemId === itemId);
-    if (r) {
-      r.count += count;
-      r.cubes += cubes;
-    } else report.built.push({ itemId, count, cubes });
+  const miss = (itemId: string, count: number, reason: PresetMiss) => {
+    const m = report.missing.find((x) => x.itemId === itemId && x.reason === reason);
+    if (m) m.count += count;
+    else report.missing.push({ itemId, count, reason });
   };
 
   // 1. всё снять в инвентарь
@@ -159,30 +126,16 @@ export function applyPreset(s0: PlayerState, charUid: string, slot = 0): { state
   s = emptyBag(s, c0.bag);
   let c: CharacterState = { ...c0, equipment: c0.equipment.map(() => null), bag: [] };
 
-  // одна вещь снаряжения: из инвентаря, иначе собрать
+  // одна вещь снаряжения из инвентаря
   const fetchOne = (itemId: string): InventoryEntry | null => {
-    let got = takeEquipment(s, itemId);
-    if (got) {
-      s = got[1];
-      note(report.taken, itemId, 1);
-      return got[0];
-    }
-    const b = build(s, itemId, 1);
-    s = b.state;
-    if (!b.made) {
-      miss(itemId, 1, b.reason ?? 'locked');
+    const got = takeEquipment(s, itemId);
+    if (!got) {
+      miss(itemId, 1, 'unavailable');
       return null;
     }
-    noteBuilt(itemId, 1, b.cubes);
-    got = takeEquipment(s, itemId);
-    if (!got) return null;
     s = got[1];
+    note(report.taken, itemId, 1);
     return got[0];
-  };
-  const miss = (itemId: string, count: number, reason: PresetMiss) => {
-    const m = report.missing.find((x) => x.itemId === itemId && x.reason === reason);
-    if (m) m.count += count;
-    else report.missing.push({ itemId, count, reason });
   };
 
   // 2. руки и артефакты
@@ -207,18 +160,12 @@ export function applyPreset(s0: PlayerState, charUid: string, slot = 0): { state
       if (e) bag[k] = { ...e, count: 1 };
       return;
     }
-    // стопка: сколько есть — из инвентаря, недостающее — собрать
+    // Частично заполнить стопку, если предметов не хватает.
     const want = Math.min(cell.count, max);
-    const have = s.inventory.reduce((n, e) => (e.itemId === cell.itemId ? n + e.count : n), 0);
-    if (have < want) {
-      const b = build(s, cell.itemId, want - have);
-      s = b.state;
-      noteBuilt(cell.itemId, b.made, b.cubes);
-      if (b.made < want - have) miss(cell.itemId, want - have - b.made, b.reason ?? 'locked');
-    }
-    const n = Math.min(want, s.inventory.reduce((acc, e) => (e.itemId === cell.itemId ? acc + e.count : acc), 0));
+    const n = Math.min(want, itemCount(s, cell.itemId));
+    if (n < want) miss(cell.itemId, want - n, 'unavailable');
     if (n <= 0) return;
-    note(report.taken, cell.itemId, Math.max(0, Math.min(n, have)));
+    note(report.taken, cell.itemId, n);
     s = takeItems(s, cell.itemId, n) ?? s;
     let id: string;
     [id, s] = uid(s, 'i');

@@ -20,7 +20,8 @@ export function playerWrite(userId: string, record: IPlayerRecord, version: stri
     collection: PLAYER_COLLECTION,
     key: PLAYER_STATE_KEY,
     userId,
-    value: record as unknown as { [key: string]: unknown },
+    // У RPC и базы одно представление: Goja иначе сохраняет поля со значением undefined как null.
+    value: JSON.parse(JSON.stringify(record)),
     version,
     permissionRead: 1,
     permissionWrite: 0,
@@ -30,7 +31,14 @@ export function playerWrite(userId: string, record: IPlayerRecord, version: stri
 export function createPlayer(nk: nkruntime.Nakama, userId: string): IPlayerRecord {
   const now = Date.now()
   const record: IPlayerRecord = { state: makeFreshState(), rev: 1, createdAt: now, updatedAt: now }
-  nk.storageWrite([playerWrite(userId, record, '*')])
+  try {
+    nk.storageWrite([playerWrite(userId, record, '*')])
+  } catch (error) {
+    // Одновременный первый вход с того же устройства мог уже создать этот профиль.
+    const existing = readPlayer(nk, userId)
+    if (existing) return existing.record
+    throw error
+  }
   return record
 }
 

@@ -74,7 +74,7 @@ export function blueprintSummary(bp: Blueprint): string {
     return `категория ${bp.category} · ${hands} руки, ${arts} арт.`;
   }
   if ('variants' in bp) {
-    return bp.restoreAmount ? `+${bp.restoreAmount} · стата на выбор` : `${bp.variants.map((v) => v.label.toLowerCase()).join(', ')} — на выбор`;
+    return bp.restoreAmount ? `+${bp.restoreAmount} · характеристика на выбор` : `${bp.variants.map((v) => v.label.toLowerCase()).join(', ')} — на выбор`;
   }
   return itemSummary(getItem(bp.itemId));
 }
@@ -91,7 +91,7 @@ export function effectParts(id: EffectId): string[] {
   const parts: string[] = [];
   if (e.damagePerTick) parts.push(`${e.damagePerTick} урона за ход, ${turns(e.duration)}`);
   else if (e.kind !== 'Shield') parts.push(turns(e.duration));
-  if (e.statMultiplier !== undefined) parts.push(`стата отравленного куба снижена на ${Math.round((1 - e.statMultiplier) * 100)}%`);
+  if (e.statMultiplier !== undefined) parts.push(`характеристика отравленного куба снижена на ${Math.round((1 - e.statMultiplier) * 100)}%`);
   if (e.durabilityCap !== undefined) parts.push(`прочность куба снижается до ${e.durabilityCap}`);
   if (e.damageOnExpire) parts.push(`${e.damageOnExpire} урона при оттаивании`);
   return parts;
@@ -105,7 +105,7 @@ function effectRows(id: EffectId): StatRow[] {
   const e = EFFECTS[id];
   const { damagePerTick, duration } = e;
   const rows: StatRow[] = [{ label: e.name, value: damagePerTick ? `${damagePerTick}/ход × ${turns(duration)}` : turns(duration), color: '#c0281e' }];
-  if (e.statMultiplier !== undefined) rows.push({ label: 'Стата куба', value: `−${Math.round((1 - e.statMultiplier) * 100)}%` });
+  if (e.statMultiplier !== undefined) rows.push({ label: 'Характеристика куба', value: `−${Math.round((1 - e.statMultiplier) * 100)}%` });
   if (e.durabilityCap !== undefined) rows.push({ label: 'Прочность куба', value: `до ${e.durabilityCap}` });
   if (e.damageOnExpire) rows.push({ label: 'Урон при оттаивании', value: String(e.damageOnExpire) });
   return rows;
@@ -113,11 +113,11 @@ function effectRows(id: EffectId): StatRow[] {
 
 /** Описание предмета для подсказок и карточки: у камня — что делает эффект, у остального — из конфига. */
 export function itemDescription(item: Item): string {
-  if (item.kind === 'gem') return `Вставляется в оружие — удар накладывает эффект на куб цели. ${item.effects.map(effectDescription).join(' ')}`;
+  if (item.kind === 'gem') return `Вставляется в оружие — удар накладывает эффект на куб цели. ${item.effects.map(effectDescription).join(' ')} Выпадает в наградах арены. При разборе возвращает кубы своей сущности.`;
   return item.description;
 }
 
-/** Строки «метка — значение» для тултипа «Статы слота». */
+/** Строки «метка — значение» для тултипа «Характеристики слота». */
 export function itemRows(item: Item, artifactSettings?: ArtifactSettings): StatRow[] {
   switch (item.kind) {
     case 'artifact': {
@@ -180,12 +180,12 @@ export function itemRows(item: Item, artifactSettings?: ArtifactSettings): StatR
   }
 }
 
-/** Что делает выбранный вариант: камень со стихией или флакон со статой. */
+/** Что делает выбранный вариант камня или зелья. */
 export function variantDescription(v: BlueprintVariant): string {
   const item = getItem(v.itemId);
   if (item.kind === 'gem') return itemDescription(item);
   if (item.kind === 'potion') {
-    return `Встроенное зелье персонажа. Один заряд чинит ${item.restoreAmount} разбит${item.restoreAmount === 1 ? 'ый куб' : item.restoreAmount === 5 ? 'ых кубов' : 'ых куба'} ${STAT_LABEL_GEN[item.restoreStat]}. Заряды восстанавливаются при возвращении с арены в лобби.`;
+    return `Одно зелье восстанавливает до ${item.restoreAmount} разбитых кубов ${STAT_LABEL_GEN[item.restoreStat]}.`;
   }
   return item.description;
 }
@@ -244,10 +244,10 @@ export function weaponPerkText(itemId: string, pattern: WeaponPattern, level: nu
   return [patternDescription(pattern, p), extra].filter(Boolean).join('; ');
 }
 
-/** «Ловкость отключена», «Интеллект отключён» — стата перешла порог в бою. */
+/** «Ловкость отключена», «Интеллект отключён» — характеристика перешла порог в бою. */
 export const statDisabledTitle = (s: Stat) => `${STAT_LABEL[s]} ${s === 'Intelligence' ? 'отключён' : 'отключена'}`;
 
-/** Что теряет боец, когда стата отключена порогом (config/combat.json → statThresholds). */
+/** Что теряет боец, когда характеристика отключена порогом (config/combat.json → statThresholds). */
 export function disabledEffect(s: Stat): string {
   const t = COMBAT.statThresholds;
   switch (s) {
@@ -266,7 +266,7 @@ export function disabledEffect(s: Stat): string {
   }
 }
 
-/** Короткие подписи стат для плашек приоритета атаки (BlockTypeLabel). */
+/** Короткие подписи характеристик для плашек приоритета атаки (BlockTypeLabel). */
 export const STAT_SHORT: Record<Stat, string> = {
   Armor: 'БРН',
   Strength: 'СИЛ',

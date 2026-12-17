@@ -51,6 +51,15 @@ export function readProfile(nk: nkruntime.Nakama, userId: string): ArenaProfile 
   return stored ? stored.profile : freshArenaProfile()
 }
 
+/** Удаление входящих записей коммитится вместе с начислением наград игроку. */
+export function prepareInboxClaim(nk: nkruntime.Nakama, userId: string) {
+  const stored = readStored(nk, userId)
+  const profile = stored?.profile ?? freshArenaProfile()
+  if (!stored || !profile.inbox.length) return { arena: profile, entries: profile.inbox, write: null }
+  const arena = { ...profile, inbox: [] }
+  return { arena, entries: profile.inbox, write: profileWrite(userId, arena, stored.version) }
+}
+
 export function ensureProfile(
   nk: nkruntime.Nakama,
   userId: string,

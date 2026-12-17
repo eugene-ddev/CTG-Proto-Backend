@@ -6,14 +6,15 @@
 // - после победы игрок сам перетаскивает лут противника (оружие, артефакты, содержимое рюкзака, кубы) в свой рюкзак,
 //   сколько влезет; дальше либо выходит, либо идёт дальше;
 // - после поражения в PvE боец сохраняется, в PvP удаляется со всем снаряжением и содержимым рюкзака;
-// - пока боец на арене (идёт серия), разбитые кубы не чинятся — только встроенным зельем;
+// - пока боец на арене (идёт серия), разбитые кубы можно починить зельем между боями;
 //   вне арены восстанавливаются со временем, в том числе при закрытой игре.
 // Чистые функции над PlayerState, как и остальное ядро.
-import { ARENA, COMBAT, ITEMS, OPPONENTS, getBlueprint, getItem, hasItem, maxStackOf } from '../data/catalog';
+import { ARENA, COMBAT, OPPONENTS, getBlueprint, getItem, hasItem, maxStackOf } from '../data/catalog';
+import { CUBE_TYPES, REWARD_CUBE_WEIGHTS, countCubes, cubeStacks, splitLegacyCubes } from '../data/cubes';
 import { resolveSkin } from '../data/skins';
 import { SERIES_LENGTHS, type CharacterBlueprint, type EquipmentItem, type SeriesLength, type Stat } from '../data/types';
-import { bagSlots, characterStats, discardFromBag, itemOf, lv, requirementGap, rucksackItemId } from './character';
-import { CUBE_ID, addCubes, addItem, potionItemOf, refillCharacterPotions, spendCubes, uid, type CharacterState, type PlayerState } from './state';
+import { bagSlots, characterStats, discardFromBag, itemOf, lv, requirementGap } from './character';
+import { PARCHMENT_ID, addItem, expandLegacyLoot, limitGear, uid, type CharacterState, type PlayerState } from './state';
 import { createRng, randomSeed } from './rng';
 import { RATING_START, ratingDeltas } from './rating';
 import { playerWeaponLevel, recordOpponent } from './opponent';
@@ -21,7 +22,7 @@ import { bagDraws, drawInt, replayDraws, rngDraws, type Bags, type DrawLog, type
 import type { Side } from './battle';
 
 /** В лобби разбитый куб восстанавливается за это время (одна штука), мс. */
-export const LOBBY_REGEN_MS = 30_000;
+
 
 /** Противник следующего боя: seed генерации и уровень оружия. Не меняется до боя. */
 export interface ArenaOpponent {
@@ -32,10 +33,14 @@ export interface ArenaOpponent {
   exact?: boolean;
   /** Броски из мешков игрока, которыми выбран бот (этап 6); нет — старый сейв, бот из seed. */
   draws?: DrawLog;
+  /** Запись до v12 включает броски для нескольких ячеек. */
+  legacyGemDraws?: boolean;
   /** Набор правил на момент записи бросков. У старых серий боты выбирались без маны. */
   allowMana?: boolean;
   /** Противник — игрок: снимок его активного бойца на момент вызова и рейтинги обоих. Нет — бот. */
   player?: RivalInfo;
+  /** Заданный сценарием PvE-бот. На повторе остаётся тот же снимок. */
+  scriptedBot?: FighterSnapshot;
 }
 
 /** Снимок бойца для боя с игроками: с ним дерутся, пока хозяина нет в игре. Кубы целые. */
@@ -97,6 +102,9 @@ export interface ArenaProfile {
 
 export const freshArenaProfile = (): ArenaProfile => ({ rating: RATING_START, wins: 0, losses: 0, inbox: [] });
 
+export const RANKED_BOT_WINS = 20;
+export const rankedArenaUnlocked = (state: Pick<PlayerState, 'botVictories'>) => (state.botVictories ?? 0) >= RANKED_BOT_WINS;
+
 /** Снимок бойца. */
 export function snapshotOf(c: CharacterState): FighterSnapshot {
   const pick = (e: { itemId: string; level?: number; cells?: number; gems?: string[] }) => ({
@@ -110,8 +118,16 @@ export function snapshotOf(c: CharacterState): FighterSnapshot {
     equipment: c.equipment.map((e) => (e && hasItem(e.itemId) ? pick(e) : null)),
     ...(c.target ? { target: [...c.target] } : {}),
     ...(c.artifactSettings ? { artifactSettings: c.artifactSettings } : {}),
-    rucksack: rucksackItemId(c),
-    bag: (c.bag ?? []).filter((e): e is NonNullable<typeof e> => !!e && hasItem(e.itemId)).map((e) => ({ itemId: e.itemId, count: e.count })),
+    rucksack: c.rucksack?.itemId ?? null,
+    bag: (c.bag ?? []).filter((e): e is NonNullable<typeof e> => !!e && hasItem(e.itemId)).map((e) => ({ itemId: e.itemId, count: e.count, ...lv(e) })),
+  };
+}
+
+export function normalizeSnapshot(snapshot: FighterSnapshot): FighterSnapshot {
+  return {
+    ...snapshot,
+    equipment: snapshot.equipment.map((entry) => entry && limitGear(entry)),
+    bag: expandLegacyLoot(snapshot.bag),
   };
 }
 
@@ -157,6 +173,7 @@ export interface FightOutcome {
 
 /** Награда за пройденную серию. */
 export interface SeriesReward {
+  cubeItems?: Array<{ itemId: string; count: number }>;
   cubes: number;
   items: Array<{ itemId: string; count: number }>;
 }
@@ -178,7 +195,7 @@ export const seriesRetries = () => retriesOverride ?? SERIES_RETRIES;
 export const retriesLeft = (run: Pick<ArenaRun, 'retriesUsed'> | null | undefined) => Math.max(0, seriesRetries() - (run?.retriesUsed ?? 0));
 
 /** Награда арены: кубы и несколько бросков добычи по весам. */
-export function rollArenaReward(seed: number, cubes: number, dropRolls: number, d: DrawSource = rngDraws(createRng(seed))): SeriesReward {
+export function rollArenaReward(seed: number, cubes: number, dropRolls: number, d: DrawSource = rngDraws(createRng(seed)), cubeDraws: DrawSource = rngDraws(createRng(seed ^ 0x43554245))): SeriesReward {
   const drops = ARENA.reward.drops.filter((x) => hasItem(x.itemId) && x.weight > 0);
   const items: SeriesReward['items'] = [];
   if (drops.length) {
@@ -192,12 +209,14 @@ export function rollArenaReward(seed: number, cubes: number, dropRolls: number, 
       else items.push({ itemId: drop.itemId, count });
     }
   }
-  return { cubes, items };
+  const weights = CUBE_TYPES.map((type) => REWARD_CUBE_WEIGHTS[type]);
+  const types = Array.from({ length: cubes }, () => cubeDraws.pick('reward.cubeColors', CUBE_TYPES, (type) => type, weights));
+  return { cubes, cubeItems: cubeStacks(countCubes(types)), items };
 }
 
-export function rollSeriesReward(seed: number, length: SeriesLength, d?: DrawSource): SeriesReward {
+export function rollSeriesReward(seed: number, length: SeriesLength, d?: DrawSource, cubeDraws?: DrawSource): SeriesReward {
   const { cubes, dropRolls } = ARENA.reward.byLength[length];
-  return rollArenaReward(seed, cubes, dropRolls, d);
+  return rollArenaReward(seed, cubes, dropRolls, d, cubeDraws);
 }
 
 /** Броски, которыми собирается выбранный бот: повтор записи; без записи (старый сейв) — seed. */
@@ -224,11 +243,14 @@ function chooseOpponent(s: PlayerState, c: CharacterState, seed: number, fight: 
   return { opp: { seed, level, exact: true, allowMana: OPPONENTS.allowMana !== false, draws: recordOpponent(bags, seed, { level, category, exactLevel: true }) }, bags };
 }
 
+export function rewardEntries(reward: SeriesReward): SeriesReward['items'] {
+  return [...(reward.cubeItems ?? cubeStacks(splitLegacyCubes(reward.cubes))), ...reward.items];
+}
+
 /** Положить награду в инвентарь. */
-export function grantReward(s: PlayerState, r: SeriesReward): PlayerState {
-  let next = addCubes(s, r.cubes);
-  for (const e of r.items) next = addItem(next, e.itemId, e.count, maxStackOf(e.itemId));
-  return next;
+export function grantReward(s: PlayerState, reward: SeriesReward): PlayerState {
+  return rewardEntries(reward).reduce((state, entry) =>
+    hasItem(entry.itemId) ? addItem(state, entry.itemId, entry.count, maxStackOf(entry.itemId)) : state, s);
 }
 
 /** Предмет лута: снаряжение (с уровнем экземпляра) или стопка ресурсов. */
@@ -243,11 +265,11 @@ export interface LootEntry {
 }
 
 /** Лут побеждённого: надетое оружие и артефакты, содержимое рюкзака и по кубу за каждый разбитый блок. */
-export function enemyLoot(equipment: ReadonlyArray<{ id: string; itemLevel: number; gemSlots?: number; gems?: string[] } | null>, bag: ReadonlyArray<{ itemId: string; count: number }>, brokenCubes: number): LootEntry[] {
+export function enemyLoot(equipment: ReadonlyArray<{ id: string; itemLevel: number; gemSlots?: number; gems?: string[] } | null>, bag: ReadonlyArray<LootEntry>, brokenStats: readonly Stat[]): LootEntry[] {
   const out: LootEntry[] = [];
   for (const e of equipment) if (e && hasItem(e.id) && getItem(e.id).kind !== 'bag' && getItem(e.id).kind !== 'potion') out.push({ itemId: e.id, count: 1, level: e.itemLevel, ...(e.gemSlots ? { cells: e.gemSlots } : {}), ...(e.gems?.length ? { gems: [...e.gems] } : {}) });
-  for (const e of bag) if (hasItem(e.itemId) && getItem(e.itemId).kind !== 'bag' && getItem(e.itemId).kind !== 'potion' && e.count > 0) out.push({ itemId: e.itemId, count: e.count });
-  if (brokenCubes > 0) out.push({ itemId: CUBE_ID, count: brokenCubes });
+  for (const e of bag) if (hasItem(e.itemId) && getItem(e.itemId).kind !== 'bag' && getItem(e.itemId).kind !== 'potion' && e.count > 0) out.push({ ...e });
+  out.push(...cubeStacks(countCubes(brokenStats)));
   return out;
 }
 
@@ -415,10 +437,16 @@ export function finishFight(s: PlayerState, r: FightResult): FightOutcome | null
     }
     return applyLoss(s, c0);
   }
+  if (!run.opp?.scriptedBot) s = { ...s, botVictories: (s.botVictories ?? 0) + 1 };
   // лут не падает сам — игрок забирает его в окне победы (takeLoot), в том числе после конца серии
   const length = seriesLength(run);
   if (run.fight >= length) return completeSeries(s, r.seed, length);
   const c: CharacterState = { ...c0, brokenBlocks: [...r.brokenBlocks].sort((a, b) => a - b) };
+  if (run.opp?.scriptedBot) {
+    // Следующего учебного бота выставит сценарий после закрытия результата.
+    const { opp: _opp, battleSeed: _seed, ...rest } = run;
+    return { state: { ...withChar(s, c), arenaRun: { ...rest, fight: run.fight + 1, wins: run.wins + 1, inBattle: false } } };
+  }
   // следующий противник выбирается сразу после победы — под оружие, с которым боец вышел из боя
   const next = chooseOpponent(withChar(s, c), c, createRng(r.seed ^ 0x0bb0).int(1, 0x7fffffff), run.fight + 1, length);
   return {
@@ -444,7 +472,10 @@ function finishPvpFight(s0: PlayerState, run: ArenaRun, c0: CharacterState, r: F
 function completeSeries(s: PlayerState, battleSeed: number, length: SeriesLength): FightOutcome {
   const bags = cloneBags(s);
   const seed = battleSeed ^ 0x5e71e5;
-  const reward = rollSeriesReward(seed, length, bagDraws(bags, createRng(seed), COMBAT.bagSize));
+  const cubeDraws = bagDraws(bags, createRng(seed ^ 0x43554245), 100);
+  const reward = s.arenaRun?.opp?.scriptedBot
+    ? { ...rollArenaReward(seed, ARENA.reward.byLength[length].cubes, 0, undefined, cubeDraws), items: [{ itemId: PARCHMENT_ID, count: 1 }] }
+    : rollSeriesReward(seed, length, bagDraws(bags, createRng(seed), COMBAT.bagSize), cubeDraws);
   return { state: grantReward(closeRun({ ...s, bags }), reward), reward };
 }
 
@@ -453,7 +484,7 @@ export const lossRule = (mode: ArenaRun['mode']): 'keep' | 'drop' =>
   mode === 'players' ? ARENA.loss?.players ?? 'drop' : ARENA.loss?.bots ?? 'keep';
 
 function restoreAfterRun(c: CharacterState): CharacterState {
-  return refillCharacterPotions({ ...c, brokenBlocks: [], lobbySince: undefined });
+  return { ...c, brokenBlocks: [] };
 }
 
 /** Закрыть проигранную серию и применить правило потерь. */
@@ -504,29 +535,48 @@ export { inRun } from './character';
 
 // ───────────── зелья ─────────────
 
-/** Сколько кубов встроенное зелье статы починит прямо сейчас (0 — нечего чинить). */
-export function potionEffect(c: CharacterState, stat: Stat): number {
-  const item = potionItemOf(c, stat);
-  if (item.kind !== 'potion') return 0;
-  const broken = c.brokenBlocks.filter((i) => c.blockStats[i] === stat).length;
+export function potionInCell(c: CharacterState, cell: number) {
+  const entry = c.consumables[cell];
+  const item = entry && hasItem(entry.itemId) ? getItem(entry.itemId) : null;
+  return entry && entry.count > 0 && item?.kind === 'potion' ? { entry, item } : null;
+}
+
+/** Сколько кубов зелье починит прямо сейчас. */
+export function potionEffect(c: CharacterState, cell: number): number {
+  const potion = potionInCell(c, cell);
+  if (!potion) return 0;
+  const { item } = potion;
+  const broken = c.brokenBlocks.filter((i) => c.blockStats[i] === item.restoreStat).length;
   return Math.min(item.restoreAmount, broken);
 }
 
-/** Выпить встроенное зелье: один заряд чинит кубы его статы (prefer — сначала этот куб). */
+/** Клик по разбитому кубу и обучение используют первую подходящую ячейку. */
 export function drinkPotion(s: PlayerState, charUid: string, stat: Stat, prefer?: number): PlayerState | null {
   const c = charOf(s, charUid);
-  if (!c || !c.potions[stat] || c.potions[stat].charges <= 0) return null;
-  const n = potionEffect(c, stat);
-  if (n <= 0) return null;
-  const pool = c.brokenBlocks.filter((i) => c.blockStats[i] === stat);
+  if (!c) return null;
+  const cell = c.consumables.findIndex((_, i) => potionInCell(c, i)?.item.restoreStat === stat);
+  return drinkPotionAt(s, charUid, cell, prefer);
+}
+
+export const canDrinkPotion = (s: PlayerState, charUid: string) =>
+  s.arenaRun?.charUid === charUid && !s.arenaRun.inBattle;
+
+/** Выпить одно зелье из выбранной ячейки. prefer — первый куб для восстановления. */
+export function drinkPotionAt(s: PlayerState, charUid: string, cell: number, prefer?: number): PlayerState | null {
+  const c = charOf(s, charUid);
+  if (!c || !canDrinkPotion(s, charUid)) return null;
+  const potion = potionInCell(c, cell);
+  if (!potion) return null;
+  const { entry, item } = potion;
+  const pool = c.brokenBlocks.filter((i) => c.blockStats[i] === item.restoreStat);
+  if (!pool.length) return null;
   if (prefer !== undefined && pool.includes(prefer)) pool.splice(pool.indexOf(prefer), 1), pool.unshift(prefer);
-  const fix = new Set(pool.slice(0, n));
+  const fix = new Set(pool.slice(0, item.restoreAmount));
   const brokenBlocks = c.brokenBlocks.filter((i) => !fix.has(i));
   return withChar(s, {
     ...c,
-    potions: { ...c.potions, [stat]: { ...c.potions[stat], charges: c.potions[stat].charges - 1 } },
+    consumables: c.consumables.map((stack, index) => index !== cell ? stack : entry.count > 1 ? { ...entry, count: entry.count - 1 } : null),
     brokenBlocks,
-    lobbySince: brokenBlocks.length ? c.lobbySince : undefined,
   });
 }
 
@@ -578,85 +628,8 @@ export function stowToBagCell(s: PlayerState, charUid: string, slot: number, cel
   return withChar(s, { ...c, bag: slots, equipment: c.equipment.map((x, i) => (i === slot ? null : x)) });
 }
 
-// ───────────── лобби ─────────────
-
-/** Боец на арене (идёт его серия, в том числе до первого боя) — кубы сами не чинятся. */
-const onArena = (s: PlayerState, charUid: string) => s.arenaRun?.charUid === charUid;
-
-/**
- * Восстановление вне арены: по одному кубу за LOBBY_REGEN_MS с момента lobbySince.
- * Считается по времени, поэтому идёт и при закрытой игре (догоняется при загрузке).
- * Боец в серии не чинится. Возвращает то же состояние, если чинить нечего.
- */
-export function lobbyRegen(s: PlayerState, now: number): PlayerState {
-  let changed = false;
-  const characters = s.characters.map((c) => {
-    if (!c.brokenBlocks.length || onArena(s, c.uid)) return c;
-    const since = c.lobbySince ?? now;
-    const n = Math.floor((now - since) / LOBBY_REGEN_MS);
-    if (c.lobbySince === undefined) {
-      changed = true;
-      return { ...c, lobbySince: now };
-    }
-    if (n <= 0) return c;
-    changed = true;
-    const left = c.brokenBlocks.slice(n);
-    return { ...c, brokenBlocks: left, lobbySince: left.length ? since + n * LOBBY_REGEN_MS : undefined };
-  });
-  return changed ? { ...s, characters } : s;
-}
-
-/** Через сколько мс восстановится следующий куб (null — чинить нечего или боец на арене). */
-export function nextRegenIn(s: PlayerState, c: CharacterState, now: number): number | null {
-  if (!c.brokenBlocks.length || onArena(s, c.uid) || c.lobbySince === undefined) return null;
-  return LOBBY_REGEN_MS - ((now - c.lobbySince) % LOBBY_REGEN_MS);
-}
-
-/** Через сколько мс восстановятся все разбитые кубы (null — чинить нечего или боец на арене). */
-export function fullRegenIn(s: PlayerState, c: CharacterState, now: number): number | null {
-  const next = nextRegenIn(s, c, now);
-  return next === null ? null : next + (c.brokenBlocks.length - 1) * LOBBY_REGEN_MS;
-}
-
 /** Активный боец: тот, что в серии; иначе последний выбранный для арены; иначе первый. */
 export function activeCharacter(s: PlayerState): CharacterState | null {
   const byUid = (uid: string | null | undefined) => (uid ? s.characters.find((c) => c.uid === uid) ?? null : null);
   return byUid(s.arenaRun?.charUid) ?? byUid(s.lastArenaCharacterId) ?? s.characters[0] ?? null;
-}
-
-// ───────────── починка за кубы ─────────────
-
-/**
- * Сколько кубов стоит починить n разбитых кубов статы — как если бы собрать для этого зелья:
- * самый дешёвый набор флаконов (малый чинит 3, большой — 5), что покрывает n.
- */
-export function repairCostForStat(stat: Stat, n: number): number {
-  if (n <= 0) return 0;
-  const potions = ITEMS.filter((i) => i.kind === 'potion' && i.restoreStat === stat && i.blueprintId).map((i) => ({
-    cost: getBlueprint(i.blueprintId!).blocks.length,
-    amount: (i as { restoreAmount: number }).restoreAmount,
-  }));
-  if (!potions.length) return Infinity;
-  const dp = [0];
-  for (let k = 1; k <= n; k++) dp[k] = Math.min(...potions.map((p) => p.cost + dp[Math.max(0, k - p.amount)]));
-  return dp[n];
-}
-
-/** Цена полной починки бойца за кубы (по статам разбитых кубов). */
-export function repairCost(c: CharacterState): number {
-  const by = new Map<Stat, number>();
-  for (const i of c.brokenBlocks) by.set(c.blockStats[i], (by.get(c.blockStats[i]) ?? 0) + 1);
-  let sum = 0;
-  for (const [st, n] of by) sum += repairCostForStat(st, n);
-  return sum;
-}
-
-/** Починить бойца полностью за кубы из инвентаря. На арене — нельзя (там только встроенные зелья). */
-export function repairAll(s: PlayerState, charUid: string): PlayerState | null {
-  const c = charOf(s, charUid);
-  if (!c || !c.brokenBlocks.length || s.arenaRun?.charUid === charUid) return null;
-  const cost = repairCost(c);
-  if (!Number.isFinite(cost)) return null;
-  const paid = spendCubes(s, cost);
-  return paid ? withChar(paid, { ...c, brokenBlocks: [], lobbySince: undefined }) : null;
 }

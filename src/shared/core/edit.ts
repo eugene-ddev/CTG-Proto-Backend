@@ -1,33 +1,37 @@
 // Изменение готового персонажа (0.0.50): тот же вид, что у сборки по чертежу. Кубы можно перекрасить,
 // убрать и поставить обратно — руками или ползунками. Кубы списываются при подтверждении:
-// EDIT_COST за каждый куб, стата которого в итоге отличается от исходной (убрал и вернул тем же цветом — бесплатно).
+// EDIT_COST за каждый куб, характеристика которого в итоге отличается от исходной (убрал и вернул тем же цветом — бесплатно).
 // Разбитые кубы не меняются. Чистые функции без Phaser.
 import { STATS, type Stat, type Vec3 } from '../data/types';
 import { frontToBack, layeredStats } from './layout';
 import { emptyCounts, type StatCounts } from './stats';
-import { cubeCount, spendCubes, type PlayerState } from './state';
+import { countCubes } from '../data/cubes';
+import { payCubes, type PlayerState } from './state';
 
 /** Цена одного изменённого куба. */
 export const EDIT_COST = 1;
 
-/** Стата каждого куба модели в редакторе; null — куб убран (пустое место). */
+/** Характеристика каждого куба модели в редакторе; null — куб убран (пустое место). */
 export type Cells = Array<Stat | null>;
 
-/** Сколько кубов каждой статы стоит сейчас (пустые места не считаются). */
+/** Сколько кубов каждой характеристики стоит сейчас (пустые места не считаются). */
 export function cellCounts(cells: readonly (Stat | null)[]): StatCounts {
   const out = emptyCounts();
   for (const s of cells) if (s) out[s]++;
   return out;
 }
 
-/** Сколько кубов изменено: поставлены и стата отличается от исходной. */
+/** Сколько кубов изменено: поставлены и характеристика отличается от исходной. */
 export function editChanges(orig: readonly Stat[], cells: readonly (Stat | null)[]): number {
   return cells.reduce((n, s, i) => (s && s !== orig[i] ? n + 1 : n), 0);
 }
 
+export const editRecipe = (orig: readonly Stat[], cells: readonly (Stat | null)[]) =>
+  countCubes(cells.flatMap((stat, i) => stat && stat !== orig[i] ? [stat] : []));
+
 export const editCost = (orig: readonly Stat[], cells: readonly (Stat | null)[]) => editChanges(orig, cells) * EDIT_COST;
 
-/** Разница по статам «стало − было» (только ненулевые). */
+/** Разница по характеристикам «стало − было» (только ненулевые). */
 export function editDelta(orig: readonly Stat[], cells: readonly (Stat | null)[]): Array<[Stat, number]> {
   const a = cellCounts(orig);
   const b = cellCounts(cells);
@@ -36,9 +40,9 @@ export function editDelta(orig: readonly Stat[], cells: readonly (Stat | null)[]
 
 /**
  * Ползунки: привести модель к квотам target, меняя как можно меньше.
- * Лишние кубы статы убираются (сначала уже изменённые — так ползунок назад возвращает исходное, потом те, что
+ * Лишние кубы характеристики убираются (сначала уже изменённые — так ползунок назад возвращает исходное, потом те, что
  * стоят не на своём месте по раскладке слоями, потом с тыла); недостающие ставятся в пустые места — сначала туда,
- * где эта стата была изначально, потом по раскладке слоями (order — combat.json → layout.autoBuild, броня спереди).
+ * где эта характеристика была изначально, потом по раскладке слоями (order — combat.json → layout.autoBuild, броня спереди).
  * Сумма квот меньше числа кубов — остаются пустые места. locked (разбитые) не трогаются.
  */
 export function rebalanceCells(
@@ -93,8 +97,8 @@ export function applyCharacterEdit(s: PlayerState, charUid: string, cells: reado
   if (cells.length !== c.blockStats.length || cells.some((x) => !x)) return null;
   if (c.brokenBlocks.some((i) => cells[i] !== c.blockStats[i])) return null;
   const cost = editCost(c.blockStats, cells);
-  if (cost === 0 || cubeCount(s) < cost) return null;
-  const paid = spendCubes(s, cost);
+  if (cost === 0 || Array.from(cells).some((stat) => !stat || !STATS.includes(stat))) return null;
+  const paid = payCubes(s, editRecipe(c.blockStats, cells));
   if (!paid) return null;
   const blockStats = cells as Stat[];
   return { ...paid, characters: paid.characters.map((x) => (x.uid === charUid ? { ...x, blockStats: [...blockStats] } : x)) };

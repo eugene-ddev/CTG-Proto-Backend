@@ -1,4 +1,4 @@
-// Распределение кубов персонажа по статам при крафте.
+// Распределение кубов персонажа по характеристикам при крафте.
 import { STATS, type CharacterBlueprint, type Stat } from '../data/types';
 
 export type StatCounts = Record<Stat, number>;
@@ -30,14 +30,14 @@ export function defaultCounts(bp: CharacterBlueprint): StatCounts {
   return out;
 }
 
-/** Сколько блоков уже поставлено каждой статой. */
+/** Сколько блоков уже поставлено каждой характеристикой. */
 export function usedCounts(assigned: ReadonlyMap<number, Stat>): StatCounts {
   const out = emptyCounts();
   for (const s of assigned.values()) out[s]++;
   return out;
 }
 
-/** Стата для следующего куба: выбранная, если её квота не исчерпана, иначе первая с остатком. */
+/** Характеристика для следующего куба: выбранная, если её квота не исчерпана, иначе первая с остатком. */
 export function nextStat(target: StatCounts, assigned: ReadonlyMap<number, Stat>, brush: Stat): Stat | null {
   const used = usedCounts(assigned);
   if (used[brush] < target[brush]) return brush;
@@ -45,8 +45,8 @@ export function nextStat(target: StatCounts, assigned: ReadonlyMap<number, Stat>
 }
 
 /**
- * Куб ставится выбранным вручную цветом — квоты подстраиваются: если у статы кисти квота
- * исчерпана, +1 ей, а взамен — из нераспределённых, иначе у статы с наибольшим запасом
+ * Куб ставится выбранным вручную цветом — квоты подстраиваются: если у характеристики кисти квота
+ * исчерпана, +1 ей, а взамен — из нераспределённых, иначе у характеристики с наибольшим запасом
  * (квота больше уже поставленного). null — забрать не у кого.
  */
 export function countsAfterPaint(target: StatCounts, assigned: ReadonlyMap<number, Stat>, brush: Stat, total: number): StatCounts | null {
@@ -66,7 +66,7 @@ export function countsAfterPaint(target: StatCounts, assigned: ReadonlyMap<numbe
   return out;
 }
 
-/** Перекрасить поставленный куб: одна единица квоты переходит от старой статы к новой. */
+/** Перекрасить поставленный куб: одна единица квоты переходит от старой характеристики к новой. */
 export function countsAfterRepaint(target: StatCounts, from: Stat, to: Stat): StatCounts {
   if (from === to) return target;
   return { ...target, [from]: target[from] - 1, [to]: target[to] + 1 };

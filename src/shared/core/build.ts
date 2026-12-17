@@ -74,7 +74,7 @@ export function frontier(blocks: BlockGeometry[], placed: ReadonlySet<number>, a
   return best >= 0 ? [best] : [];
 }
 
-/** Полный порядок сборки (для автосборки): обход в ширину от уже поставленных, снизу вверх. */
+/** Полный порядок размещения блоков: обход в ширину от уже поставленных, снизу вверх. */
 export function buildOrder(blocks: BlockGeometry[], placed: ReadonlySet<number> = new Set()): number[] {
   const adj = adjacency(blocks);
   const done = new Set(placed);

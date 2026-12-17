@@ -1,11 +1,12 @@
 {
   "name": "ctg-proto-backend",
-  "version": "0.8.51",
+  "version": "0.8.66",
   "private": true,
   "type": "module",
   "scripts": {
     "sync-core": "node scripts/sync-core.mjs",
     "check-core": "node scripts/sync-core.mjs --check",
+    "test:onboarding": "node scripts/test-onboarding.mjs",
     "build": "rollup -c",
     "dev": "rollup -c -w",
     "type-check": "tsc --noEmit",

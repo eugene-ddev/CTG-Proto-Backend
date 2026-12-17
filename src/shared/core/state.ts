@@ -1,13 +1,17 @@
 // Состояние игрока и операции над ним. Чистые функции без Phaser: на вход
 // состояние, на выход новое состояние. Удобно тестировать и потом перенести на сервер.
-import { COMBAT, getItem, hasItem } from '../data/catalog';
+import { COMBAT, getItem, hasItem, maxStackOf } from '../data/catalog';
+import { MAX_ARTIFACT_LEVEL } from '../data/artifacts';
+import { CUBE_TYPES, cubeItemId, cubeStacks, splitLegacyCubes, type CubeAmounts } from '../data/cubes';
 import { resolveSkin } from '../data/skins';
 import { STATS, type ArtifactSettings, type StartConfig, type Stat } from '../data/types';
 import type { ArenaRun, LootEntry, PvpPending } from './arena';
 import type { EquipmentPreset } from './preset';
 import type { Bags } from './bag';
+import type { OnboardingProfile } from './onboarding';
 
-export const STATE_VERSION = 9;
+export const STATE_VERSION = 12;
+export const CONSUMABLE_SLOTS = 6;
 
 /** Ресурсы — предметы инвентаря (config/resources.json); стопка кубов — 500. */
 export const CUBE_ID = 'cube';
@@ -17,6 +21,7 @@ export const PARCHMENT_ID = 'parchment';
 
 const LEGACY_SHARD_ID = 'cubeShard';
 const LEGACY_SHARDS_PER_CUBE = 6;
+const LEGACY_RUCKSACKS = ['pouch', 'rucksack', 'rucksackLarge', 'rucksackHuge'];
 export const RETIRED_SHIELD_ID = 'magicShieldArtifact';
 const RETIRED_SHIELD_BLUEPRINT = 'bp-magic-shield';
 
@@ -44,35 +49,29 @@ export interface EquippedItem {
 
 /**
  * Персонаж. Появляется сразу после крафта по чертежу — с именем по умолчанию и без снаряжения;
- * снаряжение и имя меняются в окне «Персонажи», статы блоков — нет.
+ * снаряжение и имя меняются в окне «Персонажи», характеристики блоков — нет.
  */
-export interface CharacterPotion {
-  /** 1 — малое зелье, 2 — флакон. */
-  level: number;
-  charges: number;
-}
-
 export interface CharacterState {
   uid: string;
   name: string;
   blueprintId: string;
-  /** Стата каждого блока по индексу блока в чертеже — задана при крафте. */
+  /** Характеристика каждого блока по индексу блока в чертеже — задана при крафте. */
   blockStats: Stat[];
   /** Индексы разбитых блоков: на арене сами не чинятся (только зельем), вне арены — со временем. */
   brokenBlocks: number[];
   /** Снаряжение по слотам чертежа (руки, артефакты), null — пусто. */
   equipment: Array<EquippedItem | null>;
-  /** Постоянный рюкзак персонажа: уровень 1–4, вместимость — из characterUpgrades. */
-  rucksackLevel: number;
-  /** Встроенные зелья по статам; заряды восстанавливаются при возвращении в лобби. */
-  potions: Record<Stat, CharacterPotion>;
+  /** Надетый подсумок или рюкзак. */
+  rucksack: EquippedItem | null;
+  /** Стопки расходуемых предметов по ячейкам. */
+  consumables: Array<InventoryEntry | null>;
   /** Выбранный визуальный скин; нет — скин по умолчанию для чертежа. */
   skinId?: string;
-  /** Порядок стат, в котором боец бьёт блоки противника (экран «Новый противник»). */
+  /** Порядок характеристик, в котором боец бьёт блоки противника (экран «Новый противник»). */
   target?: Stat[];
   /** Настройки артефактов по индексам слотов чертежа. */
   artifactSettings?: Partial<Record<number, ArtifactSettings>>;
-  /** Содержимое встроенного рюкзака по ячейкам (ресурсы стопками, снаряжение поштучно). */
+  /** Содержимое надетого рюкзака по ячейкам (ресурсы стопками, снаряжение поштучно). */
   bag: Array<InventoryEntry | null>;
   /** С какого момента идёт восстановление разбитых кубов (мс); undefined — чинить нечего. */
   lobbySince?: number;
@@ -83,13 +82,18 @@ export interface CharacterState {
 }
 
 export interface PlayerState {
+  /** Прогресс старого сценария до обновления профиля. */
+  onboarding?: OnboardingProfile;
+  firstEntry?: 'welcome' | 'starter';
+  preparationSeen?: boolean;
+  botVictories?: number;
   version: number;
   /** Предметы инвентаря, включая стопки кубов. */
   inventory: InventoryEntry[];
   characters: CharacterState[];
   /** Чертежи, открытые игроку. На старте — все. */
   unlockedBlueprints: string[];
-  /** Чертежи, собранные вручную хотя бы раз: у них появляется «Автосборка». */
+  /** Собранные чертежи. История используется обучением. */
   manuallyCrafted: string[];
   lastArenaCharacterId: string | null;
   /** Идущая серия боёв арены (null — нет). */
@@ -109,44 +113,31 @@ export interface PlayerState {
   bags: Bags;
 }
 
-export function newCharacterPotions(): Record<Stat, CharacterPotion> {
-  const first = COMBAT.characterUpgrades.potionLevels[0];
-  return Object.fromEntries(STATS.map((stat) => [stat, { level: 1, charges: first.charges }])) as Record<Stat, CharacterPotion>;
-}
+export const emptyConsumables = (): CharacterState['consumables'] => Array.from({ length: CONSUMABLE_SLOTS }, () => null);
+export const consumableAccepts = (itemId: string): boolean => hasItem(itemId) && getItem(itemId).kind === 'potion';
+export const starterRucksack = (charUid: string): EquippedItem => ({ uid: `rucksack-${charUid}`, itemId: 'pouch' });
 
-export function refillCharacterPotions(c: CharacterState): CharacterState {
-  const levels = COMBAT.characterUpgrades.potionLevels;
-  return {
-    ...c,
-    potions: Object.fromEntries(STATS.map((stat) => {
-      const p = c.potions[stat];
-      return [stat, { ...p, charges: levels[p.level - 1].charges }];
-    })) as Record<Stat, CharacterPotion>,
-  };
-}
-
-export const potionItemId = (stat: Stat, level: number) => `restore${stat}${COMBAT.characterUpgrades.potionLevels[level - 1].itemSuffix}`;
-export const potionItemOf = (c: CharacterState, stat: Stat) => getItem(potionItemId(stat, c.potions[stat].level));
-
-/** Добавить поля встроенных зелий и рюкзака персонажу из старого сейва. */
+/** Перенести встроенные зелья и уровень рюкзака в ячейки снаряжения. */
 export function normalizeCharacter(c: CharacterState): CharacterState {
-  const legacy = c as CharacterState & { rucksack?: EquippedItem | null };
-  const bags = COMBAT.characterUpgrades.rucksackLevels;
-  const fromItem = legacy.rucksack ? bags.findIndex((b) => b.itemId === legacy.rucksack!.itemId) + 1 : 0;
-  const rucksackLevel = Number.isInteger(c.rucksackLevel) && c.rucksackLevel >= 1 && c.rucksackLevel <= bags.length ? c.rucksackLevel : fromItem || 1;
-  const potionLevels = COMBAT.characterUpgrades.potionLevels;
-  const potions = Object.fromEntries(STATS.map((stat) => {
-    const p = c.potions?.[stat];
-    const level = p && Number.isInteger(p.level) && p.level >= 1 && p.level <= potionLevels.length ? p.level : 1;
-    const max = potionLevels[level - 1].charges;
-    const charges = p && Number.isInteger(p.charges) ? Math.max(0, Math.min(max, p.charges)) : max;
-    return [stat, { level, charges }];
-  })) as Record<Stat, CharacterPotion>;
-  const { rucksack: _old, ...rest } = legacy;
+  const legacy = c as CharacterState & {
+    rucksackLevel?: number;
+    potions?: Partial<Record<Stat, { level: number; charges: number }>>;
+  };
+  const { rucksack, rucksackLevel, potions, ...rest } = legacy;
+  const legacyBag = LEGACY_RUCKSACKS[(rucksackLevel ?? 1) - 1];
+  const equipped = rucksack === undefined
+    ? { ...starterRucksack(c.uid), itemId: legacyBag ?? 'pouch' }
+    : rucksack && LEGACY_RUCKSACKS.includes(rucksack.itemId) ? rucksack : null;
+  const consumables = c.consumables ?? STATS.map((stat, index) => {
+    const potion = potions?.[stat];
+    if (!potion || !Number.isInteger(potion.charges) || potion.charges <= 0) return null;
+    const itemId = `restore${stat}${potion.level === 2 ? 'Flask' : 'Vial'}`;
+    return { uid: `legacy-potion-${c.uid}-${index}`, itemId, count: Math.min(maxStackOf(itemId), potion.charges) };
+  });
   return {
     ...rest,
-    rucksackLevel,
-    potions,
+    rucksack: equipped,
+    consumables,
     bag: (c.bag ?? []).map((e) => e && hasItem(e.itemId) && getItem(e.itemId).kind !== 'potion' && getItem(e.itemId).kind !== 'bag' ? e : null),
   };
 }
@@ -166,7 +157,7 @@ function retireMagicShield(s: PlayerState): PlayerState {
   const crafted = !!archive?.crafted || s.manuallyCrafted.includes(RETIRED_SHIELD_BLUEPRINT);
   const cleanPreset = (preset: EquipmentPreset): EquipmentPreset => ({
     equipment: preset.equipment.map((id) => id === RETIRED_SHIELD_ID ? null : id),
-    bag: preset.bag.map((e) => isShield(e) ? null : e),
+    bag: preset.bag.map((e) => e && isShield(e) ? null : e),
   });
   const characters = s.characters.map((c) => ({
     ...c,
@@ -195,30 +186,135 @@ function retireMagicShield(s: PlayerState): PlayerState {
 }
 
 /** Миграция общая для клиента и сервера; актуальное состояние возвращается тем же объектом. */
-export function normalizeState(input: PlayerState): PlayerState {
-  if (input.version >= STATE_VERSION) return input;
+function normalizeBeforeV11(input: PlayerState): PlayerState {
+  if (input.version >= 11) return input;
   const { shards = 0, arenaRun, ...s } = retireMagicShield(input) as PlayerState & { shards?: number; arenaRun: (ArenaRun & { shards?: number }) | null };
   const oldRun = arenaRun && (({ shards: _shards, ...run }) => run)(arenaRun);
   const shardCount = shards + (arenaRun?.shards ?? 0) + itemCount(input, LEGACY_SHARD_ID);
   const inventory = s.inventory.filter((e) => e.itemId !== LEGACY_SHARD_ID);
-  const needsEquipmentMigration = (s.version ?? 1) < 6;
+  const onboarding = s.onboarding;
+  const lesson = onboarding?.session;
   const migrated: PlayerState = {
     ...s,
-    version: STATE_VERSION,
+    version: 11,
     arenaRun: oldRun,
-    inventory: needsEquipmentMigration ? inventory.filter((e) => hasItem(e.itemId) && getItem(e.itemId).kind !== 'potion' && getItem(e.itemId).kind !== 'bag') : inventory,
+    inventory: (s.version ?? 1) < 6 ? inventory.filter((e) => hasItem(e.itemId)) : inventory,
+    ...(onboarding && lesson ? { onboarding: { ...onboarding, session: {
+      ...lesson,
+      ...(lesson.fighter ? { fighter: normalizeCharacter(lesson.fighter) } : {}),
+    } } } : {}),
     characters: s.characters.map((character) => {
       const bag = Array.isArray(character.bag) ? character.bag.map((e) => e && migrateShardStack(e)) : [];
-      const c = needsEquipmentMigration ? normalizeCharacter({ ...character, bag }) : { ...character, bag };
+      const c = normalizeCharacter({ ...character, bag });
       const { skinId, ...original } = c;
       return skinId && !resolveSkin(c.blueprintId, skinId) ? original : c;
     }),
   };
   if (s.loot) {
-    const entries = s.loot.entries.map(migrateShardStack).filter((e) => e !== null);
+    const entries = s.loot.entries.map(migrateShardStack).filter(e => e !== null);
     migrated.loot = { ...s.loot, entries };
   }
-  return addCubes(migrated, Math.floor(shardCount / LEGACY_SHARDS_PER_CUBE));
+  let next = { ...migrated, inventory: migrated.inventory.map((entry) => {
+    if (!consumableAccepts(entry.itemId) || entry.count <= maxStackOf(entry.itemId)) return entry;
+    return { ...entry, count: maxStackOf(entry.itemId) };
+  }) };
+  for (const entry of migrated.inventory) {
+    if (consumableAccepts(entry.itemId) && entry.count > maxStackOf(entry.itemId)) {
+      next = addItem(next, entry.itemId, entry.count - maxStackOf(entry.itemId), maxStackOf(entry.itemId));
+    }
+  }
+  for (const c of s.characters) {
+    for (const entry of Array.isArray(c.bag) ? c.bag : []) {
+      if (entry && consumableAccepts(entry.itemId)) next = addItem(next, entry.itemId, entry.count, maxStackOf(entry.itemId));
+    }
+  }
+  return addItem(next, CUBE_ID, Math.floor(shardCount / LEGACY_SHARDS_PER_CUBE), CUBE_STACK);
+}
+
+type StoredGear = Pick<EquippedItem, 'itemId' | 'level' | 'cells' | 'gems'>;
+
+export function limitGear<T extends StoredGear>(entry: T): T {
+  if (!hasItem(entry.itemId)) return entry;
+  const item = getItem(entry.itemId);
+  if (item.kind === 'artifact' && (entry.level ?? 1) > MAX_ARTIFACT_LEVEL) return { ...entry, level: MAX_ARTIFACT_LEVEL };
+  if (item.kind !== 'weapon') return entry;
+  const max = COMBAT.gemCells.max;
+  const gems = entry.gems?.slice(0, max);
+  const oldCells = entry.cells ?? item.gemSlots;
+  const cells = Math.min(max, Math.max(oldCells, gems?.length ?? 0));
+  return cells !== oldCells || entry.gems?.length !== gems?.length ? { ...entry, cells, ...(gems ? { gems } : {}) } : entry;
+}
+
+export function expandLegacyLoot(entries: LootEntry[]): LootEntry[] {
+  return entries.flatMap((entry) => entry.itemId === CUBE_ID
+    ? cubeStacks(splitLegacyCubes(entry.count))
+    : [limitGear(entry), ...(entry.gems ?? []).slice(COMBAT.gemCells.max).map((itemId) => ({ itemId, count: 1 }))]);
+}
+
+export function normalizeState(input: PlayerState): PlayerState {
+  if (input.version >= STATE_VERSION) return input;
+  const old = normalizeBeforeV11(input);
+  let next: PlayerState = {
+    ...old, version: STATE_VERSION,
+    inventory: old.inventory.filter((e) => e.itemId !== CUBE_ID).map(limitGear),
+  };
+  next = addCubes(next, itemCount(old, CUBE_ID));
+  const owned = <T extends StoredGear>(entry: T): T => {
+    const limited = limitGear(entry);
+    for (const id of (entry.gems ?? []).slice(limited.gems?.length ?? 0)) {
+      if (hasItem(id)) next = addItem(next, id, 1, maxStackOf(id));
+    }
+    return limited;
+  };
+  for (const entry of old.inventory) owned(entry);
+  const migrateCharacter = (c: CharacterState, onArena: boolean): CharacterState => {
+    const bag = c.bag.map((e) => e?.itemId === CUBE_ID ? null : e && owned(e));
+    const rucksack = c.rucksack && hasItem(c.rucksack.itemId) ? getItem(c.rucksack.itemId) : null;
+    const capacity = rucksack?.kind === 'bag' ? rucksack.capacity : 0;
+    for (const e of c.bag) if (e?.itemId === CUBE_ID) {
+      for (const stack of cubeStacks(splitLegacyCubes(e.count))) {
+        let count = stack.count;
+        for (let i = 0; i < capacity && count > 0; i++) {
+          const cell = bag[i];
+          if (cell && cell.itemId !== stack.itemId) continue;
+          const moved = Math.min(count, CUBE_STACK - (cell?.count ?? 0));
+          if (moved <= 0) continue;
+          if (cell) bag[i] = { ...cell, count: cell.count + moved };
+          else {
+            const [id, allocated] = uid(next, 'i');
+            next = allocated;
+            bag[i] = { itemId: stack.itemId, count: moved, uid: id };
+          }
+          count -= moved;
+        }
+        next = addItem(next, stack.itemId, count, CUBE_STACK);
+      }
+    }
+    const cleanPreset = (preset: EquipmentPreset): EquipmentPreset => ({
+      ...preset, bag: preset.bag.map((e) => e?.itemId === CUBE_ID ? null : e),
+    });
+    const { lobbySince: _legacy, ...rest } = c;
+    return {
+      ...rest, bag, brokenBlocks: onArena ? c.brokenBlocks : [],
+      equipment: c.equipment.map((e) => e && owned(e)),
+      ...(c.preset ? { preset: cleanPreset(c.preset) } : {}),
+      ...(c.presets ? { presets: c.presets.map((preset) => preset && cleanPreset(preset)) } : {}),
+    };
+  };
+  const characters = old.characters.map((c) => migrateCharacter(c, old.arenaRun?.charUid === c.uid));
+  const session = old.onboarding?.session;
+  const fighter = session?.fighter && migrateCharacter(session.fighter, !!session.run);
+  return {
+    ...next, characters,
+    ...(old.arenaRun?.opp && !old.arenaRun.opp.player && !old.arenaRun.opp.scriptedBot
+      ? { arenaRun: { ...old.arenaRun, opp: { ...old.arenaRun.opp, legacyGemDraws: true } } } : {}),
+    ...(old.loot ? { loot: { ...old.loot, entries: expandLegacyLoot(old.loot.entries) } } : {}),
+    ...(old.onboarding && session ? { onboarding: { ...old.onboarding, session: {
+      ...session, ...(fighter ? { fighter } : {}),
+      ...(session.loot ? { loot: { ...session.loot, entries: expandLegacyLoot(session.loot.entries) } } : {}),
+      ...(session.result ? { result: { ...session.result, loot: expandLegacyLoot(session.result.loot) } } : {}),
+    } } } : {}),
+  };
 }
 
 /**
@@ -229,6 +325,12 @@ export function createInitialState(start: StartConfig, allBlueprintIds: string[]
   let s: PlayerState = {
     version: STATE_VERSION,
     inventory: [],
+    onboarding: {
+      scenarioVersion: 1,
+      modules: { battle: 'pending', inventory: 'pending', blueprints: 'pending', craft: 'pending', assembly: 'pending' },
+      hintsEnabled: true,
+      seenPanels: [],
+    },
     characters: [],
     unlockedBlueprints: start.unlockAllBlueprints ? [...allBlueprintIds] : (start.blueprints ?? []).filter((id) => allBlueprintIds.includes(id)),
     manuallyCrafted: [],
@@ -237,20 +339,16 @@ export function createInitialState(start: StartConfig, allBlueprintIds: string[]
     nextUid: 1,
     bags: {},
   };
-  s = addCubes(s, start.cubes);
   if (start.allItems && allItemIds.length) {
     // количество из start.allItemsCounts важнее полной стопки (точильные камни, пергамент, ювелирный набор — по 10)
     const counts = start.allItemsCounts ?? {};
     for (const itemId of allItemIds) {
-      const kind = hasItem(itemId) ? getItem(itemId).kind : null;
-      if (itemId !== CUBE_ID && kind !== 'potion' && kind !== 'bag') s = addItem(s, itemId, counts[itemId] ?? maxStack(itemId), maxStack(itemId));
+      if (itemId !== CUBE_ID) s = addItem(s, itemId, counts[itemId] ?? maxStack(itemId), maxStack(itemId));
     }
     return s;
   }
-  for (const { itemId, count } of start.inventory) {
-    const kind = hasItem(itemId) ? getItem(itemId).kind : null;
-    if (kind !== 'potion' && kind !== 'bag') s = addItem(s, itemId, count, maxStack(itemId));
-  }
+  s = addCubes(s, start.cubes);
+  for (const { itemId, count } of start.inventory) s = addItem(s, itemId, count, maxStack(itemId));
   return s;
 }
 
@@ -259,20 +357,28 @@ export function uid(s: PlayerState, prefix: string): [string, PlayerState] {
 }
 
 /** Сколько штук предмета лежит в инвентаре (все стопки). */
-export const itemCount = (s: PlayerState, itemId: string) => s.inventory.reduce((n, e) => (e.itemId === itemId ? n + e.count : n), 0);
+export const itemCount = (s: Pick<PlayerState, 'inventory'>, itemId: string) => s.inventory.reduce((n, e) => (e.itemId === itemId ? n + e.count : n), 0);
 
-/** Кубы — стопки «Куб» в инвентаре. */
-export const cubeCount = (s: PlayerState) => itemCount(s, CUBE_ID);
+/** Общее количество цветных кубов в инвентаре. */
+export const cubeCount = (s: PlayerState) => CUBE_TYPES.reduce((sum, type) => sum + itemCount(s, cubeItemId(type)), 0);
 
-/** Положить кубы в инвентарь (докладываются в неполные стопки). Отрицательное — списать сколько есть. */
-export function addCubes(s: PlayerState, amount: number): PlayerState {
-  if (amount < 0) return takeItems(s, CUBE_ID, Math.min(-amount, cubeCount(s))) ?? s;
-  return amount > 0 ? addItem(s, CUBE_ID, amount, CUBE_STACK) : s;
+export function grantCubes(s: PlayerState, amounts: CubeAmounts): PlayerState {
+  return cubeStacks(amounts).reduce((state, { itemId, count }) => addItem(state, itemId, count, CUBE_STACK), s);
 }
 
-/** Списать кубы из инвентаря. null — не хватает. */
-export function spendCubes(s: PlayerState, amount: number): PlayerState | null {
-  return takeItems(s, CUBE_ID, amount);
+export function payCubes(s: PlayerState, amounts: CubeAmounts): PlayerState | null {
+  let next = s;
+  for (const { itemId, count } of cubeStacks(amounts)) {
+    const paid = takeItems(next, itemId, count);
+    if (!paid) return null;
+    next = paid;
+  }
+  return next;
+}
+
+/** Начислить кубы по пропорциям стартового набора. */
+export function addCubes(s: PlayerState, amount: number): PlayerState {
+  return amount > 0 ? grantCubes(s, splitLegacyCubes(amount)) : s;
 }
 
 /** Забрать count штук предмета из инвентаря — сначала из неполных стопок. null — не хватает. */

@@ -1,8 +1,8 @@
 // Противники арены.
 // - generateOpponent — боты из конфига (config/opponents.json): уровень оружия — как у игрока или ниже (до −разброса),
-//   оружие под главную стату, артефакт с маной — только вместе с кубами Интеллекта, рюкзак с содержимым (лут).
+//   оружие под главную характеристику, артефакт с маной — только вместе с кубами Интеллекта, рюкзак с содержимым (лут).
 // - OPPONENT_PRESETS — пресеты Sandbox Arena клиента (Data/Sandbox/Characters), для тестов и сравнения.
-// Кубы раскладываются по блокам чертежа подряд, в порядке стат (SandboxCharacterConfig.ResolveBlockTypes).
+// Кубы раскладываются по блокам чертежа подряд, в порядке характеристик (SandboxCharacterConfig.ResolveBlockTypes).
 import { weaponLevelName } from '../data/weaponLooks';
 import { BLUEPRINTS, COMBAT, ITEMS, OPPONENTS, equipmentAbility, getBlueprint, getItem, outOfRotation } from '../data/catalog';
 import { STATS, type ArtifactSettings, type CharacterBlueprint, type EffectId, type EquipmentItem, type GemItem, type OpponentsConfig, type Stat } from '../data/types';
@@ -23,7 +23,7 @@ export interface OpponentPreset {
   id: string;
   name: string;
   blueprintId: string;
-  /** Кубов каждой статы — раскладываются подряд в порядке STATS. */
+  /** Кубов каждой характеристики — раскладываются подряд в порядке STATS. */
   counts: Partial<Record<Stat, number>>;
   /** Оружие по индексу слота чертежа. */
   weapons: Record<number, PresetWeapon>;
@@ -65,12 +65,12 @@ export interface OpponentBagEntry {
 
 export interface Opponent extends FighterInput {
   seed: number;
-  /** Пресет или «чертёж/главная стата» у сгенерированного — чтобы «Другой противник» не повторял. */
+  /** Пресет или «чертёж/главная характеристика» у сгенерированного — чтобы «Другой противник» не повторял. */
   presetId: string;
   /** Уровень оружия по слотам (для показа). */
   weaponLevels: Array<number | null>;
   /** Модель встроенного рюкзака (id). Его содержимое входит в лут. */
-  rucksack: string;
+  rucksack: string | null;
   bag: OpponentBagEntry[];
 }
 
@@ -118,7 +118,7 @@ const MAIN_TITLE: Record<Stat, string> = {
 // оружие вне ротации (combat.json → outOfRotation) ботам не выдаётся
 const weapons = () => ITEMS.filter((i): i is EquipmentItem => i.kind === 'weapon' && i.slot === 'Hand' && !outOfRotation(i.id));
 const artifacts = () => ITEMS.filter((i): i is EquipmentItem => i.kind === 'artifact' && !outOfRotation(i.id));
-/** Главные статы — те, от которых скалируется хоть одно оружие (сейчас Сила и Ловкость). */
+/** Главные характеристики — те, от которых скалируется хоть одно оружие (сейчас Сила и Ловкость). */
 export const mainStats = (): Stat[] => STATS.filter((s) => weapons().some((w) => w.scalingStat === s));
 
 /** Уровень оружия игрока: лучшее оружие в руках; без оружия — минимальный. */
@@ -132,8 +132,8 @@ export function playerWeaponLevel(equipment: ReadonlyArray<EquipmentItem | null>
 export const gemSlotsAt = (level: number) => Math.max(0, Math.min(COMBAT.gemCells.max, level - 1));
 
 /**
- * Раскладка кубов: главная стата — самая большая; Интеллект — только под ману артефактов;
- * требования предметов к статам (minStatRequired) выполняются всегда.
+ * Раскладка кубов: главная характеристика — самая большая; Интеллект — только под ману артефактов;
+ * требования предметов к характеристикам (minStatRequired) выполняются всегда.
  */
 export function distributeCubes(
   total: number,
@@ -143,12 +143,12 @@ export function distributeCubes(
   cfg: OpponentsConfig = OPPONENTS,
 ): Record<Stat, number> {
   const counts = Object.fromEntries(STATS.map((s) => [s, 0])) as Record<Stat, number>;
-  // доля статы — одна из 5 ступеней диапазона, из мешка (этап 6): за 5 ботов выпадут все ступени
+  // доля характеристики — одна из 5 ступеней диапазона, из мешка (этап 6): за 5 ботов выпадут все ступени
   const share = (key: string, r: [number, number] | undefined) => (r ? d.pick(`bot.share.${key}`, [0, 1, 2, 3, 4].map((k) => r[0] + ((r[1] - r[0]) * k) / 4)) : 0);
   counts[main] = Math.round(total * share('main', cfg.statShares.main));
   for (const s of STATS) {
     if (s === main || s === 'Intelligence') continue;
-    if (mainStats().includes(s)) continue; // вторая стата оружия не качается — иначе «силач с кинжалами»
+    if (mainStats().includes(s)) continue; // вторая характеристика оружия не качается — иначе «силач с кинжалами»
     counts[s] = Math.round(total * share(s, cfg.statShares[s]));
   }
   for (const s of STATS) counts[s] = Math.max(counts[s], need[s] ?? 0);
@@ -157,9 +157,9 @@ export function distributeCubes(
   for (const s of ['Luck', 'Armor', 'Stamina', main] as Stat[]) {
     while (sum() > total && counts[s] > (need[s] ?? 0)) counts[s]--;
   }
-  // недобор — в главную стату
+  // недобор — в главную характеристику
   counts[main] += Math.max(0, total - sum());
-  // главная стата — строго самая большая
+  // главная характеристика — строго самая большая
   for (;;) {
     const top = STATS.filter((s) => s !== main && counts[s] >= counts[main] && counts[s] > (need[s] ?? 0));
     if (!top.length) break;
@@ -169,17 +169,19 @@ export function distributeCubes(
   return counts;
 }
 
-/** Кубы по статам → стата каждого блока: слоями спереди назад по order (этап 5). */
+/** Кубы по характеристикам → характеристика каждого блока: слоями спереди назад по order (этап 5). */
 function layBlocks(bp: CharacterBlueprint, counts: Record<Stat, number>, order: readonly Stat[]): Stat[] {
   const plan = layeredStats(bp.blocks, counts, order);
   return bp.blocks.map((_, i) => plan.get(i) ?? 'Stamina'); // недобор — выносливостью, как в пресетах
 }
 
-function withGems(base: EquipmentItem, level: number, d: DrawSource): EquipmentItem {
+function withGems(base: EquipmentItem, level: number, d: DrawSource, legacyGemDraws: boolean): EquipmentItem {
   const pool = ITEMS.filter((i): i is GemItem => i.kind === 'gem');
   // ячеек у оружия бота — из мешка, 0 … уровень − 1 (у игрока ячейки создаёт ювелирный набор)
-  const cells = drawInt(d, 'bot.cells', 0, gemSlotsAt(level));
-  const gems = pool.length ? Array.from({ length: cells }, () => d.pick('bot.gem', pool, (g) => g.id)) : [];
+  const maxCells = legacyGemDraws ? Math.max(0, Math.min(3, level - 1)) : gemSlotsAt(level);
+  const cells = drawInt(d, 'bot.cells', 0, maxCells);
+  const gems = pool.length
+    ? Array.from({ length: cells }, () => d.pick('bot.gem', pool, (g) => g.id)).slice(0, COMBAT.gemCells.max) : [];
   const ability = { ...base.ability, effects: [...base.ability.effects, ...gems.flatMap((g) => g.effects)] };
   // камни остаются в оружии: победитель забирает его вместе с ними
   const ids = [...new Set(gems.map((g) => g.id))];
@@ -196,6 +198,7 @@ export interface GenerateOpts {
   /** presetId, который не повторять. */
   except?: string;
   cfg?: OpponentsConfig;
+  legacyGemDraws?: boolean;
   /** Боец игрока — бот выбирает приоритет атаки под его сборку (этап 5). */
   player?: FighterInput;
   /**
@@ -207,9 +210,9 @@ export interface GenerateOpts {
 
 /**
  * Приоритет атаки бота под сборку игрока (battle-rework, этап 5):
- * 1) стата, от которой скалируется оружие игрока (лучший выбор по симуляции — выбить урон);
- * 2) остальные статы игрока — от самых мелких (короче раскопка) к глубоким;
- * 3) статы, которых у игрока нет, — в конце.
+ * 1) характеристика, от которой скалируется оружие игрока (лучший выбор по симуляции — выбить урон);
+ * 2) остальные характеристики игрока — от самых мелких (короче раскопка) к глубоким;
+ * 3) характеристики, которых у игрока нет, — в конце.
  */
 export function botTarget(player: FighterInput): Stat[] {
   const f = createFighter('player', player);
@@ -218,7 +221,7 @@ export function botTarget(player: FighterInput): Stat[] {
     .filter((e): e is EquipmentItem => !!e && e.kind === 'weapon')
     .map((e) => e.scalingStat);
   const main = STATS.filter((s) => weaponStats.includes(s)).sort((a, b) => weaponStats.filter((x) => x === b).length - weaponStats.filter((x) => x === a).length);
-  // глубина ближайшего куба статы: сколько живых кубов закрывает его в лучшем столбике
+  // глубина ближайшего куба характеристики: сколько живых кубов закрывает его в лучшем столбике
   const cost = (s: Stat) =>
     Math.min(...f.columns.map((col) => {
       const alive = col.filter((i) => f.blocks[i].alive);
@@ -239,7 +242,7 @@ export function blueprintsOfCategory(category?: number): CharacterBlueprint[] {
 }
 
 /** Собрать бота. Детерминирован: тот же seed, уровень и категория — тот же противник. */
-export function buildOpponent(seed: number, playerLevel: number, category?: number, cfg: OpponentsConfig = OPPONENTS, d: DrawSource = rngDraws(createRng(seed)), player?: FighterInput, exactLevel = false): Opponent {
+export function buildOpponent(seed: number, playerLevel: number, category?: number, cfg: OpponentsConfig = OPPONENTS, d: DrawSource = rngDraws(createRng(seed)), player?: FighterInput, exactLevel = false, legacyGemDraws = false): Opponent {
   const bp = d.pick('bot.blueprint', blueprintsOfCategory(category), (b) => b.id);
   const main = d.pick('bot.main', mainStats());
   // оружие бота никогда не сильнее, чем у игрока: тот же уровень или ниже на 0…spread
@@ -248,14 +251,14 @@ export function buildOpponent(seed: number, playerLevel: number, category?: numb
     : Math.min(cfg.maxWeaponLevel, playerLevel, Math.max(cfg.minWeaponLevel, playerLevel - drawInt(d, 'bot.levelDrop', 0, cfg.weaponLevelSpread)));
   const mainWeapons = weapons().filter((w) => w.scalingStat === main);
 
-  // снаряжение: оружие главной статы в каждую руку, артефакты — с шансом
+  // снаряжение: оружие главной характеристики в каждую руку, артефакты — с шансом
   const equipment: Array<EquipmentItem | null> = bp.slots.map(() => null);
   const weaponLevels: Array<number | null> = bp.slots.map(() => null);
   let arts = artifacts().filter((a) => cfg.allowMana !== false || a.ability.manaCost <= 0);
   const artifactTriggers = new Map<number, ArtifactSettings['trigger']>();
   bp.slots.forEach((slot, i) => {
     if (slot.type === 'Hand') {
-      equipment[i] = withGems(d.pick(`bot.weapon.${main}`, mainWeapons, (w) => w.id), level, d);
+      equipment[i] = withGems(d.pick(`bot.weapon.${main}`, mainWeapons, (w) => w.id), level, d, legacyGemDraws);
       weaponLevels[i] = level;
     } else if (slot.type === 'Artifact' && artifactTriggers.size < cfg.maxArtifacts && arts.length && d.chance('bot.artifact', cfg.artifactChance)) {
       const a = d.pick('bot.artifactItem', arts, (x) => x.id);
@@ -265,7 +268,7 @@ export function buildOpponent(seed: number, playerLevel: number, category?: numb
     }
   });
 
-  // требования к кубам: стата предмета (minStatRequired сверх базы) и мана на артефакты
+  // требования к кубам: характеристика предмета (minStatRequired сверх базы) и мана на артефакты
   const need: Partial<Record<Stat, number>> = {};
   const raise = (s: Stat, n: number) => (need[s] = Math.max(need[s] ?? 0, Math.ceil(n)));
   let manaCost = 0;
@@ -325,9 +328,9 @@ export function buildOpponent(seed: number, playerLevel: number, category?: numb
  * except — не повторять этот presetId, если есть из чего выбрать.
  */
 export function generateOpponent(seed: number, opts: GenerateOpts = {}): Opponent {
-  const { level = OPPONENTS.minWeaponLevel, category, except, cfg = OPPONENTS, player, draws = rngDraws(createRng(seed)), exactLevel = false } = opts;
-  let o = buildOpponent(seed, level, category, cfg, draws, player, exactLevel);
-  for (let k = 0; k < 8 && except && o.presetId === except; k++) o = buildOpponent(seed, level, category, cfg, draws, player, exactLevel);
+  const { level = OPPONENTS.minWeaponLevel, category, except, cfg = OPPONENTS, player, draws = rngDraws(createRng(seed)), exactLevel = false, legacyGemDraws = false } = opts;
+  let o = buildOpponent(seed, level, category, cfg, draws, player, exactLevel, legacyGemDraws);
+  for (let k = 0; k < 8 && except && o.presetId === except; k++) o = buildOpponent(seed, level, category, cfg, draws, player, exactLevel, legacyGemDraws);
   return o;
 }
 

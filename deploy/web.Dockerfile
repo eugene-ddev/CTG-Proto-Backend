@@ -11,6 +11,8 @@ COPY . .
 ARG VITE_NAKAMA_KEY=defaultkey
 ENV VITE_NAKAMA_KEY=$VITE_NAKAMA_KEY
 RUN npm run build
+# Public metadata for the actual built client (no secrets).
+RUN node -e 'require("node:fs").writeFileSync("dist/client-version.json", JSON.stringify({version:require("./package.json").version}))'
 
 FROM caddy:2-alpine
 

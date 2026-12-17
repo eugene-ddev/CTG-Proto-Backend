@@ -4393,104 +4393,6 @@
      0,
      0
     ],
-    "color": "#6e3a12"
-   },
-   {
-    "shape": "cube",
-    "pos": [
-     0,
-     0,
-     -1
-    ],
-    "rot": [
-     0,
-     0,
-     0
-    ],
-    "color": "#6e3a12"
-   },
-   {
-    "shape": "cube",
-    "pos": [
-     0,
-     1,
-     0
-    ],
-    "rot": [
-     0,
-     0,
-     0
-    ],
-    "color": "#6e3a12"
-   },
-   {
-    "shape": "triangle",
-    "pos": [
-     0,
-     1,
-     -1
-    ],
-    "rot": [
-     0,
-     180,
-     180
-    ],
-    "color": "#6e3a12"
-   },
-   {
-    "shape": "cube",
-    "pos": [
-     1,
-     0,
-     0
-    ],
-    "rot": [
-     0,
-     0,
-     0
-    ],
-    "color": "#974f17"
-   },
-   {
-    "shape": "cube",
-    "pos": [
-     1,
-     0,
-     -1
-    ],
-    "rot": [
-     0,
-     0,
-     0
-    ],
-    "color": "#974f17"
-   },
-   {
-    "shape": "cube",
-    "pos": [
-     1,
-     1,
-     0
-    ],
-    "rot": [
-     0,
-     0,
-     0
-    ],
-    "color": "#974f17"
-   },
-   {
-    "shape": "triangle",
-    "pos": [
-     1,
-     1,
-     -1
-    ],
-    "rot": [
-     0,
-     180,
-     180
-    ],
     "color": "#974f17"
    },
    {
@@ -4498,7 +4400,7 @@
     "pos": [
      0,
      0,
-     -2
+     -1
     ],
     "rot": [
      0,
@@ -4506,6 +4408,90 @@
      0
     ],
     "color": "#f2b312"
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     1,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#974f17"
+   },
+   {
+    "shape": "triangle",
+    "pos": [
+     0,
+     1,
+     -1
+    ],
+    "rot": [
+     0,
+     180,
+     180
+    ],
+    "color": "#974f17"
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     1,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#974f17"
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     1,
+     0,
+     -1
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#974f17"
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     1,
+     1,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#974f17"
+   },
+   {
+    "shape": "triangle",
+    "pos": [
+     1,
+     1,
+     -1
+    ],
+    "rot": [
+     0,
+     180,
+     180
+    ],
+    "color": "#974f17"
    }
   ]
  },
@@ -4639,7 +4625,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4653,7 +4639,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4667,7 +4653,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4681,7 +4667,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4695,7 +4681,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4709,7 +4695,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4723,7 +4709,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4737,7 +4723,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "triangle",
@@ -4751,7 +4737,7 @@
      180,
      180
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -4891,7 +4877,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    }
   ]
  },
@@ -5053,7 +5039,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5067,7 +5053,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5081,7 +5067,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5095,7 +5081,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5109,7 +5095,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5123,7 +5109,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5137,7 +5123,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5151,7 +5137,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5165,7 +5151,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5179,7 +5165,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5193,7 +5179,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "triangle",
@@ -5207,7 +5193,7 @@
      180,
      180
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5235,7 +5221,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5389,7 +5375,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5403,7 +5389,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5417,7 +5403,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5431,7 +5417,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5445,7 +5431,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5459,7 +5445,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    }
   ]
  },
@@ -5733,7 +5719,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5747,7 +5733,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5761,7 +5747,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5775,7 +5761,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5789,7 +5775,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5803,7 +5789,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5817,7 +5803,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5831,7 +5817,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5845,7 +5831,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5859,7 +5845,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5873,7 +5859,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5887,7 +5873,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5901,7 +5887,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5915,7 +5901,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5929,7 +5915,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5943,7 +5929,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5957,7 +5943,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -5971,7 +5957,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "triangle",
@@ -5985,7 +5971,7 @@
      180,
      180
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -6265,7 +6251,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -6279,7 +6265,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -6293,7 +6279,7 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    },
    {
     "shape": "cube",
@@ -6307,15 +6293,15 @@
      0,
      0
     ],
-    "color": "#6e3a12"
+    "color": "#974f17"
    }
   ]
  },
  {
   "id": "bp-potion-vial",
   "kind": "potion",
-  "name": "Малый флакон",
-  "variantLabel": "Стата",
+  "name": "Пузырек",
+  "variantLabel": "Характеристика",
   "restoreAmount": 3,
   "variants": [
    {
@@ -6422,8 +6408,8 @@
  {
   "id": "bp-potion-flask",
   "kind": "potion",
-  "name": "Большой флакон",
-  "variantLabel": "Стата",
+  "name": "Флакон",
+  "variantLabel": "Характеристика",
   "restoreAmount": 5,
   "variants": [
    {
@@ -6667,6 +6653,290 @@
      0,
      -0.70711,
      0
+    ],
+    "color": "#f2f2f2",
+    "opacity": 0.7
+   }
+  ]
+ },
+ {
+  "id": "bp-potion-bottle",
+  "kind": "potion",
+  "name": "Склянка",
+  "variantLabel": "Характеристика",
+  "restoreAmount": 8,
+  "variants": [
+   {
+    "key": "Armor",
+    "label": "Броня",
+    "itemId": "restoreArmorBottle",
+    "tint": "#4a4a4a"
+   },
+   {
+    "key": "Strength",
+    "label": "Сила",
+    "itemId": "restoreStrengthBottle",
+    "tint": "#d6090c"
+   },
+   {
+    "key": "Dexterity",
+    "label": "Ловкость",
+    "itemId": "restoreDexterityBottle",
+    "tint": "#fec903"
+   },
+   {
+    "key": "Intelligence",
+    "label": "Интеллект",
+    "itemId": "restoreIntelligenceBottle",
+    "tint": "#1182ee"
+   },
+   {
+    "key": "Stamina",
+    "label": "Выносливость",
+    "itemId": "restoreStaminaBottle",
+    "tint": "#05e716"
+   },
+   {
+    "key": "Luck",
+    "label": "Удача",
+    "itemId": "restoreLuckBottle",
+    "tint": "#ff7000"
+   }
+  ],
+  "blocks": [
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     1,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "tinted": true
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     2,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "tinted": true
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     3,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "tinted": true
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     1,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     1,
+     1,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "triangle",
+    "pos": [
+     1,
+     2,
+     0
+    ],
+    "rot": [
+     0,
+     90,
+     180
+    ],
+    "color": "#f2f2f2",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     -1,
+     0,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     -1,
+     1,
+     0
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "triangle",
+    "pos": [
+     -1,
+     2,
+     0
+    ],
+    "rot": [
+     0,
+     270,
+     180
+    ],
+    "color": "#f2f2f2",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     0,
+     1
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     1,
+     1
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "triangle",
+    "pos": [
+     0,
+     2,
+     1
+    ],
+    "rot": [
+     0,
+     0,
+     180
+    ],
+    "color": "#f2f2f2",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     0,
+     -1
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "cube",
+    "pos": [
+     0,
+     1,
+     -1
+    ],
+    "rot": [
+     0,
+     0,
+     0
+    ],
+    "color": "#ffffff",
+    "opacity": 0.7
+   },
+   {
+    "shape": "triangle",
+    "pos": [
+     0,
+     2,
+     -1
+    ],
+    "rot": [
+     0,
+     180,
+     180
     ],
     "color": "#f2f2f2",
     "opacity": 0.7

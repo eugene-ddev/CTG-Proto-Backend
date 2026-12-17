@@ -1,13 +1,13 @@
 // Бой серии по данным из состояния — одинаково считается в браузере (показ) и на сервере (итог).
 // Противник и зерно боя лежат в arenaRun (их выбирает сервер), боец — в characters; от игрока в бой попадает
 // только ход сдачи. Итог боя, включая артефакты, даёт серверный пересчёт.
-import { COMBAT, OPPONENTS, getBlueprint, hasItem } from '../data/catalog';
+import { OPPONENTS, getBlueprint, hasItem } from '../data/catalog';
 import type { CharacterBlueprint, EquipmentItem } from '../data/types';
-import { enemyLoot, finishFight, opponentDraws, type FightOutcome, type FightResult, type LootEntry, type RivalInfo } from './arena';
+import { enemyLoot, finishFight, normalizeSnapshot, opponentDraws, type FighterSnapshot, type FightOutcome, type FightResult, type LootEntry, type RivalInfo } from './arena';
 import { createBattle, step, type BattleState, type FighterInput } from './battle';
 import { itemOf } from './character';
 import { generateOpponent, playerWeaponLevel, type Opponent } from './opponent';
-import type { CharacterState, PlayerState } from './state';
+import { type CharacterState, type PlayerState } from './state';
 
 /** Ввод игрока за бой. */
 export interface FightInputs {
@@ -31,10 +31,14 @@ export function fighterInputOf(c: CharacterState): FighterInput {
 
 /** Противник-игрок из снимка его бойца: кубы целые, оружие и приоритет атаки — как у хозяина. */
 export function rivalOpponent(rival: RivalInfo, seed: number): Opponent {
-  const snap = rival.snapshot;
+  return snapshotOpponent(rival.snapshot, seed, rival.name, `player:${rival.userId}`);
+}
+
+function snapshotOpponent(snapshot: FighterSnapshot, seed: number, name: string, presetId: string): Opponent {
+  const snap = normalizeSnapshot(snapshot);
   const equipment = snap.equipment.map((e) => (e && hasItem(e.itemId) ? (itemOf(e) as EquipmentItem) : null));
   return {
-    name: rival.name,
+    name,
     blueprintId: snap.blueprintId,
     skinId: snap.skinId,
     blockStats: snap.blockStats,
@@ -43,9 +47,9 @@ export function rivalOpponent(rival: RivalInfo, seed: number): Opponent {
     target: snap.target,
     artifactSettings: snap.artifactSettings,
     seed,
-    presetId: `player:${rival.userId}`,
+    presetId,
     weaponLevels: equipment.map((e) => (e && 'itemLevel' in e ? e.itemLevel : null)),
-    rucksack: snap.rucksack ?? COMBAT.characterUpgrades.rucksackLevels[0].itemId,
+    rucksack: snap.rucksack === undefined ? 'pouch' : snap.rucksack,
     bag: snap.bag.filter((e) => hasItem(e.itemId) && e.count > 0),
   };
 }
@@ -63,10 +67,13 @@ export function fightSetup(s: PlayerState): FightSetup | null {
   if (!run || !char || !run.opp) return null;
   const me = fighterInputOf(char);
   if (run.opp.player) return { char, me, opp: rivalOpponent(run.opp.player, run.opp.seed) };
+  const bot = run.opp.scriptedBot;
+  if (bot) return { char, me, opp: snapshotOpponent(bot, run.opp.seed, bot.charName, 'scripted') };
   const category = (getBlueprint(char.blueprintId) as CharacterBlueprint).category;
   const opp = generateOpponent(run.opp.seed, {
     level: run.opp.level ?? playerWeaponLevel(me.equipment),
     exactLevel: !!run.opp.exact,
+    legacyGemDraws: run.opp.legacyGemDraws,
     category,
     player: me,
     cfg: { ...OPPONENTS, allowMana: run.opp.allowMana ?? false },
@@ -107,6 +114,9 @@ export function replayFight(s: PlayerState, inputs: FightInputs): { setup: Fight
 
 export interface ResolvedFight extends FightOutcome {
   result: FightResult;
+  turns: number;
+  playerCubes: number;
+  enemyCubes: number;
   /** Лут побеждённого (при победе) — лежит в состоянии, забирается действием lootTake. */
   loot: LootEntry[];
 }
@@ -117,7 +127,8 @@ export function resolveFight(s: PlayerState, inputs: FightInputs): ResolvedFight
   if (!played) return null;
   const out = finishFight(s, played.result);
   if (!out) return null;
-  const loot = played.result.win ? enemyLoot(played.setup.opp.equipment, played.setup.opp.bag, played.result.enemyBroken) : [];
+  const loot = played.result.win ? enemyLoot(played.setup.opp.equipment, played.setup.opp.bag, played.battle.enemy.blocks.filter((block) => !block.alive).map((block) => block.stat)) : [];
   const state: PlayerState = { ...out.state, loot: played.result.win ? { charUid: played.setup.char.uid, entries: loot } : null };
-  return { ...out, state, result: played.result, loot };
+  return { ...out, state, result: played.result, loot, turns: played.battle.turn,
+    playerCubes: played.battle.player.aliveBlocks, enemyCubes: played.battle.enemy.aliveBlocks };
 }

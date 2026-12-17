@@ -1,25 +1,26 @@
-// Персонаж из скрафченной модели: снаряжение, имя, расчёт стат по формулам из доки
-// (таб «Статы», «Бой», «Снаряжение»). Чистые функции без Phaser.
+// Персонаж из скрафченной модели: снаряжение, имя, расчёт характеристик по формулам из доки
+// (таб «Характеристики», «Бой», «Снаряжение»). Чистые функции без Phaser.
 import { COMBAT, getBlueprint, getItem, hasItem, maxStackOf as stackOf, weaponStrike } from '../data/catalog';
 import { weaponLevelName } from '../data/weaponLooks';
 import { resolveSkin } from '../data/skins';
 import { ARTIFACT_TRIGGERS, STATS, type ArtifactSettings, type CharacterBlueprint, type EquipmentItem, type Item, type Stat } from '../data/types';
-import { disassemblyRefund } from './craft';
-import { addCubes, addItem, uid, type CharacterState, type EquippedItem, type InventoryEntry, type PlayerState } from './state';
+
+import { countCubes, scaleCubes } from '../data/cubes';
+import { grantCubes, limitGear, addItem, consumableAccepts, removeItem, uid, type CharacterState, type EquippedItem, type InventoryEntry, type PlayerState } from './state';
 
 /** Слот персонажа: индекс слота чертежа (руки, артефакты) или рюкзак. */
 export type SlotRef = number | 'rucksack';
 export const NAME_MAX = 16;
 
-// ───────────── статы ─────────────
+// ───────────── характеристики ─────────────
 
-/** Очков стат на чертёж / кубов (бэкенд, справочно). В Sandbox Arena куб даёт ровно 1 очко. */
+/** Очков характеристик на чертёж / кубов (бэкенд, справочно). В Sandbox Arena куб даёт ровно 1 очко. */
 export function pointsPerCube(bp: CharacterBlueprint): number {
   return bp.statsPoints / bp.blocks.length;
 }
 
 /**
- * Стата как в Sandbox Arena клиента (SandboxStats.Build): базовая стата чертежа + число кубов.
+ * Характеристика как в Sandbox Arena клиента (SandboxStats.Build): базовая характеристика чертежа + число кубов.
  * Стамина = Выносливость, мана = Интеллект.
  */
 export const statValue = (bp: CharacterBlueprint, s: Stat, cubes: number) => (bp.baseStats[s] ?? 0) + cubes;
@@ -35,22 +36,22 @@ export function armorAbsorb(armor: number, attackerLevel = 1): number {
   return Math.min(armor / (armor + 12 * (1 + 0.35 * (attackerLevel - 1))), 0.85);
 }
 
-/** Scaling из формулы урона: 70% от статы (эталон 100), 30% от уровня предмета (эталон 20). */
+/** Scaling из формулы урона: 70% от характеристики (эталон 100), 30% от уровня предмета (эталон 20). */
 export const damageScaling = (stat: number, level: number) => 1 + 3 * (0.7 * (stat / 100) + 0.3 * (level / 20));
 /**
  * Уровень, который идёт в формулу урона (этап 8): урон от уровня оружия не растёт — уровни дают свойства удара,
  * в формулу всегда подставляется 1 (баланс подбирался на 1-м уровне).
  */
 export const DAMAGE_LEVEL = 1;
-/** Condition: −2.5% за потерянное очко статы, пол 30%. */
+/** Condition: −2.5% за потерянное очко характеристики, пол 30%. */
 export const damageCondition = (baseStat: number, currentStat: number) => Math.min(1, Math.max(0.3, 1 - 0.025 * (baseStat - currentStat)));
 
 export interface CharacterStats {
-  /** Стата на входе в бой: базовая стата чертежа + кубы (Sandbox). */
+  /** Характеристика на входе в бой: базовая характеристика чертежа + кубы (Sandbox). */
   base: Record<Stat, number>;
-  /** Текущая: −1 за каждый разбитый куб этой статы, как в клиенте. */
+  /** Текущая: −1 за каждый разбитый куб этой характеристики, как в клиенте. */
   current: Record<Stat, number>;
-  /** Кубов каждой статы (живых). */
+  /** Кубов каждой характеристики (живых). */
   cubes: Record<Stat, number>;
   pointsPerCube: number;
   aliveBlocks: number;
@@ -61,7 +62,7 @@ export interface CharacterStats {
   maxMana: number;
   /** Броня против атакующего 1-го уровня. */
   armorAbsorb: number;
-  /** Статы без единого куба в сборке — отключены, как порогом в бою (statThresholds). */
+  /** Характеристики без единого куба в сборке — отключены, как порогом в бою (statThresholds). */
   disabled: Stat[];
 }
 
@@ -100,7 +101,7 @@ export function characterStats(bp: CharacterBlueprint, blockStats: readonly Stat
   };
 }
 
-/** Стата, от которой растёт урон предмета: только Сила или Ловкость, у остального 1. */
+/** Характеристика, от которой растёт урон предмета: только Сила или Ловкость, у остального 1. */
 export function scalingStatValue(item: EquipmentItem, stats: CharacterStats, which: 'base' | 'current' = 'base'): number {
   return item.scalingStat === 'Strength' || item.scalingStat === 'Dexterity' ? stats[which][item.scalingStat] : 1;
 }
@@ -130,7 +131,7 @@ export function slotDamage(item: EquipmentItem, stats: CharacterStats): SlotDama
   return { damage, hits: strike.hits, perTurn: (damage * strike.hits) / Math.max(1, item.ability.cooldown), scaling, condition };
 }
 
-/** Сколько очков скалирующей статы не хватает, чтобы надеть предмет (0 — хватает). */
+/** Сколько очков скалирующей характеристики не хватает, чтобы надеть предмет (0 — хватает). */
 export function requirementGap(item: Item, stats: CharacterStats): number {
   if (item.kind !== 'weapon' && item.kind !== 'artifact') return 0;
   return Math.max(0, item.minStatRequired - stats.base[item.scalingStat]);
@@ -150,9 +151,9 @@ export function slotLabel(bp: CharacterBlueprint, slot: SlotRef): string {
   return `Артефакт ${n}`;
 }
 
-/** Подходит ли предмет в слот по типу. Рюкзак встроен в персонажа и не надевается как предмет. */
+/** Подходит ли предмет в слот по типу. */
 export function slotAccepts(bp: CharacterBlueprint, slot: SlotRef, item: Item): boolean {
-  if (slot === 'rucksack') return false;
+  if (slot === 'rucksack') return item.kind === 'bag' && item.slot === 'Rucksack';
   const s = bp.slots[slot];
   if (!s) return false;
   if (s.type === 'Hand') return item.kind === 'weapon' && item.slot === 'Hand';
@@ -167,7 +168,7 @@ export function allSlots(bp: CharacterBlueprint): SlotRef[] {
 
 /** Можно ли надеть предмет вообще (тип подходит хоть в один слот). */
 export function isEquippable(item: Item): boolean {
-  return item.kind === 'weapon' || item.kind === 'artifact';
+  return item.kind === 'weapon' || item.kind === 'artifact' || (item.kind === 'bag' && item.slot === 'Rucksack');
 }
 
 export function validName(name: string): string | null {
@@ -185,7 +186,8 @@ export const lv = (e: { level?: number; cells?: number; gems?: string[] }) => ({
 });
 
 /** Предмет записи с уровнем экземпляра (лут с бота): снаряжение получает свой itemLevel. */
-export function itemOf(e: { itemId: string; level?: number; cells?: number; gems?: string[] }): Item {
+export function itemOf(entry: { itemId: string; level?: number; cells?: number; gems?: string[] }): Item {
+  const e = limitGear(entry);
   const it = getItem(e.itemId);
   if (it.kind !== 'weapon' && it.kind !== 'artifact') return it;
   if (e.level === undefined && e.cells === undefined && !e.gems?.length) return it;
@@ -235,9 +237,15 @@ function updateCharacter(s: PlayerState, charUid: string, fn: (c: CharacterState
   return { ...ns, characters: ns.characters.map((x) => (x.uid === charUid ? nc : x)) };
 }
 
-const slotGet = (c: CharacterState, slot: SlotRef) => slot === 'rucksack' ? null : c.equipment[slot] ?? null;
-const slotSet = (c: CharacterState, slot: SlotRef, it: EquippedItem | null): CharacterState =>
-  slot === 'rucksack' ? c : { ...c, equipment: c.equipment.map((x, i) => (i === slot ? it : x)) };
+const slotGet = (c: CharacterState, slot: SlotRef) => slot === 'rucksack' ? c.rucksack : c.equipment[slot] ?? null;
+
+function replaceEquipment(s: PlayerState, c: CharacterState, slot: SlotRef, item: EquippedItem | null): [CharacterState, PlayerState] {
+  const next = putBack(s, slotGet(c, slot));
+  if (slot !== 'rucksack') return [{ ...c, equipment: c.equipment.map((old, i) => i === slot ? item : old) }, next];
+  const equipped = { ...c, rucksack: item };
+  const capacity = bagCapacity(equipped);
+  return [{ ...equipped, bag: c.bag.slice(0, capacity) }, emptyBag(next, c.bag.slice(capacity))];
+}
 
 /** Надеть предмет из инвентаря; то, что было в слоте, возвращается в инвентарь. */
 export function equip(s: PlayerState, charUid: string, slot: SlotRef, invUid: string): PlayerState | null {
@@ -250,9 +258,7 @@ export function equip(s: PlayerState, charUid: string, slot: SlotRef, invUid: st
     if (requirementGap(item, characterStats(bp, c.blockStats)) > 0) return null;
     const taken = takeFromInventory(st, invUid);
     if (!taken) return null;
-    const next = putBack(taken[1], slotGet(c, slot));
-    const nc = slotSet(c, slot, taken[0]);
-    return [nc, next];
+    return replaceEquipment(taken[1], c, slot, taken[0]);
   });
 }
 
@@ -278,24 +284,14 @@ export function unequip(s: PlayerState, charUid: string, slot: SlotRef): PlayerS
   return updateCharacter(s, charUid, (c, st) => {
     const it = slotGet(c, slot);
     if (!it) return null;
-    const next = putBack(st, it);
-    const nc = slotSet(c, slot, null);
-    return [nc, next];
+    return replaceEquipment(st, c, slot, null);
   });
 }
 
-/** Вместимость постоянного рюкзака персонажа. */
+/** Вместимость надетого рюкзака персонажа. */
 export function bagCapacity(c: CharacterState): number {
-  const levels = COMBAT.characterUpgrades.rucksackLevels;
-  const level = Number.isInteger(c.rucksackLevel) ? c.rucksackLevel : 1;
-  return levels[Math.max(0, Math.min(levels.length - 1, level - 1))].capacity;
-}
-
-/** Предмет-модель текущего уровня рюкзака (для иконки и снимка противника). */
-export function rucksackItemId(c: CharacterState): string {
-  const levels = COMBAT.characterUpgrades.rucksackLevels;
-  const level = Number.isInteger(c.rucksackLevel) ? c.rucksackLevel : 1;
-  return levels[Math.max(0, Math.min(levels.length - 1, level - 1))].itemId;
+  const item = c.rucksack && getItem(c.rucksack.itemId);
+  return item?.kind === 'bag' ? item.capacity : 0;
 }
 
 /** Ячейки рюкзака нужной длины. */
@@ -304,7 +300,7 @@ export function bagSlots(c: CharacterState): Array<InventoryEntry | null> {
   return Array.from({ length: n }, (_, i) => c.bag?.[i] ?? null);
 }
 
-/** Что можно положить в рюкзак: снаряжение и ресурсы. Зелья встроены в персонажа. */
+/** Что можно положить в рюкзак: снаряжение и ресурсы. */
 export const bagAccepts = (item: Item) => item.kind === 'weapon' || item.kind === 'artifact' || item.kind === 'resource';
 
 const maxStackOf = (itemId: string) => stackOf(itemId);
@@ -325,33 +321,48 @@ export function emptyBag(s: PlayerState, bag: ReadonlyArray<InventoryEntry | nul
  * стопки (лишнее остаётся в инвентаре); другая — меняются местами.
  */
 export function putInBag(s: PlayerState, charUid: string, cell: number, invUid: string): PlayerState | null {
+  return putInCells(s, charUid, 'bag', cell, invUid);
+}
+
+export function putConsumable(s: PlayerState, charUid: string, cell: number, invUid: string): PlayerState | null {
+  return putInCells(s, charUid, 'consumables', cell, invUid);
+}
+
+/** Переставить целые стаки в ячейках расходников, в том числе в серии арены. */
+export function moveConsumable(s: PlayerState, charUid: string, from: number, to: number): PlayerState | null {
   return updateCharacter(s, charUid, (c, st) => {
-    const slots = bagSlots(c);
-    if (cell < 0 || cell >= slots.length) return null;
+    const slots = c.consumables;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to ||
+      from < 0 || to < 0 || from >= slots.length || to >= slots.length || !slots[from]) return null;
+    const consumables = [...slots];
+    [consumables[from], consumables[to]] = [slots[to] ?? null, slots[from]];
+    return [{ ...c, consumables }, st];
+  }, true);
+}
+
+function putInCells(s: PlayerState, charUid: string, field: 'bag' | 'consumables', cell: number, invUid: string): PlayerState | null {
+  return updateCharacter(s, charUid, (c, st) => {
+    const slots = field === 'bag' ? bagSlots(c) : [...c.consumables];
+    if (!Number.isInteger(cell) || cell < 0 || cell >= slots.length) return null;
     const e = st.inventory.find((x) => x.uid === invUid);
-    if (!e || !hasItem(e.itemId) || !bagAccepts(getItem(e.itemId))) return null;
+    if (!e || !hasItem(e.itemId) || !(field === 'bag' ? bagAccepts(getItem(e.itemId)) : consumableAccepts(e.itemId))) return null;
     const cur = slots[cell];
     const max = maxStackOf(e.itemId);
-    let next: PlayerState = st;
-    let placed: InventoryEntry;
-    if (cur && cur.itemId === e.itemId) {
-      const put = Math.min(max - cur.count, e.count);
-      if (put <= 0) return null;
-      placed = { ...cur, count: cur.count + put };
-      next = { ...next, inventory: next.inventory.map((x) => (x.uid === invUid ? { ...x, count: x.count - put } : x)).filter((x) => x.count > 0) };
+    const same = cur?.itemId === e.itemId;
+    const put = Math.min(max - (same ? cur.count : 0), e.count);
+    if (put <= 0) return null;
+    let next = removeItem(st, invUid, put);
+    if (same) {
+      slots[cell] = { ...cur, count: cur.count + put };
     } else {
-      const put = Math.min(max, e.count);
-      placed = { uid: e.count > put ? `${e.uid}b` : e.uid, itemId: e.itemId, count: put, ...lv(e) };
+      let id = e.uid;
       if (e.count > put) {
-        let id: string;
         [id, next] = uid(next, 'i');
-        placed = { ...placed, uid: id };
-        next = { ...next, inventory: next.inventory.map((x) => (x.uid === invUid ? { ...x, count: x.count - put } : x)) };
-      } else next = { ...next, inventory: next.inventory.filter((x) => x.uid !== invUid) };
+      }
+      slots[cell] = { uid: id, itemId: e.itemId, count: put, ...lv(e) };
       if (cur) next = emptyBag(next, [cur]);
     }
-    slots[cell] = placed;
-    return [{ ...c, bag: slots }, next];
+    return [{ ...c, [field]: slots }, next];
   });
 }
 
@@ -397,12 +408,20 @@ export function discardFromBag(s: PlayerState, charUid: string, cell: number): {
 
 /** Достать стопку из ячейки рюкзака в инвентарь (докладывается в неполные стопки). */
 export function takeFromBag(s: PlayerState, charUid: string, cell: number): PlayerState | null {
+  return takeFromCells(s, charUid, 'bag', cell);
+}
+
+export function takeConsumable(s: PlayerState, charUid: string, cell: number): PlayerState | null {
+  return takeFromCells(s, charUid, 'consumables', cell);
+}
+
+function takeFromCells(s: PlayerState, charUid: string, field: 'bag' | 'consumables', cell: number): PlayerState | null {
   return updateCharacter(s, charUid, (c, st) => {
-    const slots = bagSlots(c);
+    const slots = field === 'bag' ? bagSlots(c) : [...c.consumables];
     const cur = slots[cell];
     if (!cur) return null;
     slots[cell] = null;
-    return [{ ...c, bag: slots }, emptyBag(st, [cur])];
+    return [{ ...c, [field]: slots }, emptyBag(st, [cur])];
   });
 }
 
@@ -463,17 +482,24 @@ export function renameCharacter(s: PlayerState, charUid: string, name: string): 
 }
 
 /** Кубы за разборку персонажа: половина живых, вниз. */
+export function characterRefundCubes(c: CharacterState) {
+  const broken = new Set(c.brokenBlocks);
+  return scaleCubes(countCubes(c.blockStats.filter((_, index) => !broken.has(index))), 0.5);
+}
+
 export function characterRefund(c: CharacterState): number {
-  return disassemblyRefund(c.blockStats.length - c.brokenBlocks.length);
+  return Math.floor((c.blockStats.length - c.brokenBlocks.length) / 2);
 }
 
 /** Разобрать: половина живых кубов, снаряжение — в инвентарь. */
 export function disassembleCharacter(s: PlayerState, charUid: string): PlayerState | null {
   const c = s.characters.find((x) => x.uid === charUid);
   if (!c || inRun(s, charUid)) return null;
-  let next: PlayerState = addCubes({ ...s, characters: s.characters.filter((x) => x.uid !== charUid) }, characterRefund(c));
+  let next: PlayerState = grantCubes({ ...s, characters: s.characters.filter((x) => x.uid !== charUid) }, characterRefundCubes(c));
   for (const it of c.equipment) next = putBack(next, it);
+  next = putBack(next, c.rucksack);
   next = emptyBag(next, c.bag);
+  next = emptyBag(next, c.consumables);
   if (next.lastArenaCharacterId === charUid) next = { ...next, lastArenaCharacterId: null };
   return next;
 }

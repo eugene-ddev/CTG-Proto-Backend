@@ -58,7 +58,11 @@ for _ in $(seq 1 20); do
   sleep 3
 done
 case "$answer" in
-  *'"db":true'*) echo "== $URL/ отвечает, база работает" ;;
+  *'"db":true'*)
+    echo "== $URL/ отвечает, база работает"
+    # Публичные метаданные отвечающего runtime, без HTTP_KEY и других секретов.
+    printf '%s\n' "$answer" | compose exec -T web sh -c 'cat > /srv/backend-version.json.tmp && mv /srv/backend-version.json.tmp /srv/backend-version.json'
+    ;;
   *'"db":'*)
     compose ps -a
     compose logs --tail 30 postgres

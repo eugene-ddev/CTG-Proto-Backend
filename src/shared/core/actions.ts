@@ -5,11 +5,11 @@
 import { getBlueprint, getItem, hasBlueprint, hasItem, maxStackOf } from '../data/catalog';
 import type { ArtifactSettings, ItemKind, Stat } from '../data/types';
 import {
-  drinkPotion, endRun, equipFromBag, lobbyRegen, lootClose, lootDrop, lootTake, repairAll, startFight, startRun, stowToBag,
+  drinkPotion, drinkPotionAt, endRun, equipFromBag, lootClose, lootDrop, lootTake, startFight, startRun, stowToBag,
   stowToBagCell, surrenderRun,
 } from './arena';
 import {
-  discardFromBag, disassembleCharacter, equip, moveEquipped, moveInBag, putInBag, renameCharacter, setArtifactSettings, setCharacterSkin, setCharacterTarget, takeAllFromBag, takeFromBag, unequip,
+  discardFromBag, disassembleCharacter, equip, moveConsumable, moveEquipped, moveInBag, putConsumable, putInBag, renameCharacter, setArtifactSettings, setCharacterSkin, setCharacterTarget, takeAllFromBag, takeConsumable, takeFromBag, unequip,
   type SlotRef,
 } from './character';
 import { withClock } from './clock';
@@ -17,9 +17,12 @@ import { completeCraft, disassembleItem, disassembleMany, unlockBlueprint } from
 import { applyTarget, type CraftTarget } from './craftTarget';
 import { applyCharacterEdit } from './edit';
 import { resolveFight, type FightInputs } from './fight';
+import { acknowledgeWelcome, chooseStarter } from './firstEntry';
+import { isOnboardingBattleActive, onboardingActions } from './onboarding';
+import { initializePractice, noteManualCraft, notePracticeFight, noteTrophyTransfer, practiceActions } from './onboardingPractice';
 import { applyPreset, clearPreset, savePreset } from './preset';
 import { CUBE_ID, addCubes, addItem, moveInventory, sortInventory, type InventoryEntry, type PlayerState } from './state';
-import { addGemCell, insertGem, removeGem, upgradeArtifact, upgradePotion, upgradeRucksack, upgradeWeapon, type UpgradeTarget } from './upgrade';
+import { addGemCell, insertGem, removeGem, upgradePotion, upgradeRucksack, upgradeWeapon, type KitTarget, type UpgradeTarget } from './upgrade';
 
 export interface ActionCtx {
   /** Время действия, мс (часы сервера; клиент присылает свою оценку). */
@@ -42,44 +45,36 @@ function byKindAndName(a: InventoryEntry, b: InventoryEntry): number {
 
 export interface CraftArgs {
   blueprintId: string;
-  /** true — собрано вручную (открывает автосборку). */
+  /** Подтверждение ручной сборки. */
   manual: boolean;
   variantKey?: string;
-  /** У персонажа: стата каждого блока. */
+  /** У персонажа: характеристика каждого блока. */
   blockStats?: Stat[];
-  /** Сколько штук (автосборка); по умолчанию 1. Собирается, сколько хватает кубов, но не меньше одной. */
-  count?: number;
 }
 
 type S = PlayerState;
 type R = PlayerState | null;
 
 export const ACTIONS = {
-  // ── время ──
-  /** Починка кубов в лобби по часам. */
-  tick: (s: S, ctx: ActionCtx): R => lobbyRegen(s, ctx.now),
-
+  ...onboardingActions,
+  ...practiceActions,
+  acknowledgeWelcome: (s: S): R => acknowledgeWelcome(s),
+  chooseStarter: (s: S, _c: ActionCtx, take: boolean): R => chooseStarter(s, take),
+  seePreparation: (s: S): R => s.arenaRun?.opp && !s.preparationSeen ? { ...s, preparationSeen: true } : s,
   // ── сборка и чертежи ──
   craft: (s: S, _c: ActionCtx, a: CraftArgs): R => {
     if (!hasBlueprint(a.blueprintId)) return null;
-    const bp = getBlueprint(a.blueprintId);
-    const opts = { manual: a.manual, variantKey: a.variantKey, maxStack: maxStackOf, blockStats: a.blockStats };
-    let r = completeCraft(s, bp, opts);
-    const count = a.manual ? 1 : Math.max(1, Math.min(99, Math.floor(a.count ?? 1)));
-    for (let k = 1; r && k < count; k++) {
-      const more = completeCraft(r.state, bp, opts);
-      if (!more) break;
-      r = more;
-    }
-    return r ? r.state : null;
+    const r = completeCraft(s, getBlueprint(a.blueprintId), { ...a, maxStack: maxStackOf });
+    return r ? noteManualCraft(r.state, a.blueprintId) : null;
   },
-  craftToTarget: (s: S, _c: ActionCtx, target: CraftTarget, itemId: string): R => applyTarget(s, target, itemId),
+  craftToTarget: (s: S, _c: ActionCtx, target: CraftTarget, itemId: string, entryUid?: string | null): R => applyTarget(s, target, itemId, entryUid),
   unlockBlueprint: (s: S, _c: ActionCtx, blueprintId: string): R => hasBlueprint(blueprintId) ? unlockBlueprint(s, blueprintId) : null,
   disassembleItem: (s: S, _c: ActionCtx, entryUid: string): R => disassembleItem(s, entryUid, blueprintOf),
   disassembleMany: (s: S, _c: ActionCtx, entryUids: string[]): R => disassembleMany(s, entryUids, blueprintOf),
 
   // ── инвентарь ──
-  moveInventory: (s: S, _c: ActionCtx, fromUid: string, toUid: string | null): R => moveInventory(s, fromUid, toUid, maxStackOf),
+  moveInventory: (s: S, _c: ActionCtx, fromUid: string, toUid: string | null): R =>
+    noteTrophyTransfer(s, moveInventory(s, fromUid, toUid, maxStackOf)),
   sortInventory: (s: S): R => sortInventory(s, byKindAndName),
 
   // ── персонаж ──
@@ -91,19 +86,20 @@ export const ACTIONS = {
   disassembleCharacter: (s: S, _c: ActionCtx, charUid: string): R => disassembleCharacter(s, charUid),
   setTarget: (s: S, _c: ActionCtx, charUid: string, order: Stat[]): R => setCharacterTarget(s, charUid, order),
   setArtifactSettings: (s: S, _c: ActionCtx, charUid: string, slot: number, settings: ArtifactSettings): R => setArtifactSettings(s, charUid, slot, settings),
-  repairAll: (s: S, _c: ActionCtx, charUid: string): R => repairAll(s, charUid),
   drinkPotion: (s: S, _c: ActionCtx, charUid: string, stat: Stat, prefer?: number | null): R => drinkPotion(s, charUid, stat, prefer ?? undefined),
-  upgradePotion: (s: S, _c: ActionCtx, charUid: string, stat: Stat): R => upgradePotion(s, charUid, stat),
-  upgradeRucksack: (s: S, _c: ActionCtx, charUid: string): R => upgradeRucksack(s, charUid),
+  drinkPotionAt: (s: S, _c: ActionCtx, charUid: string, cell: number): R => drinkPotionAt(s, charUid, cell),
+  putConsumable: (s: S, _c: ActionCtx, charUid: string, cell: number, invUid: string): R => putConsumable(s, charUid, cell, invUid),
+  takeConsumable: (s: S, _c: ActionCtx, charUid: string, cell: number): R => takeConsumable(s, charUid, cell),
+  moveConsumable: (s: S, _c: ActionCtx, charUid: string, from: number, to: number): R => moveConsumable(s, charUid, from, to),
 
   // ── снаряжение и рюкзак ──
   equip: (s: S, _c: ActionCtx, charUid: string, slot: SlotRef, invUid: string): R => equip(s, charUid, slot, invUid),
   unequip: (s: S, _c: ActionCtx, charUid: string, slot: SlotRef): R => unequip(s, charUid, slot),
   moveEquipped: (s: S, _c: ActionCtx, charUid: string, from: number, to: number): R => moveEquipped(s, charUid, from, to),
-  putInBag: (s: S, _c: ActionCtx, charUid: string, cell: number, invUid: string): R => putInBag(s, charUid, cell, invUid),
-  takeFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number): R => takeFromBag(s, charUid, cell),
-  takeAllFromBag: (s: S, _c: ActionCtx, charUid: string): R => takeAllFromBag(s, charUid),
-  moveInBag: (s: S, _c: ActionCtx, charUid: string, from: number, to: number): R => moveInBag(s, charUid, from, to),
+  putInBag: (s: S, _c: ActionCtx, charUid: string, cell: number, invUid: string): R => noteTrophyTransfer(s, putInBag(s, charUid, cell, invUid)),
+  takeFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number): R => noteTrophyTransfer(s, takeFromBag(s, charUid, cell)),
+  takeAllFromBag: (s: S, _c: ActionCtx, charUid: string): R => noteTrophyTransfer(s, takeAllFromBag(s, charUid)),
+  moveInBag: (s: S, _c: ActionCtx, charUid: string, from: number, to: number): R => noteTrophyTransfer(s, moveInBag(s, charUid, from, to)),
   discardFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number): R => discardFromBag(s, charUid, cell)?.state ?? null,
   equipFromBag: (s: S, _c: ActionCtx, charUid: string, cell: number, slot: number): R => equipFromBag(s, charUid, cell, slot),
   stowToBag: (s: S, _c: ActionCtx, charUid: string, slot: number): R => stowToBag(s, charUid, slot),
@@ -114,7 +110,8 @@ export const ACTIONS = {
 
   // ── оружие ──
   upgradeWeapon: (s: S, _c: ActionCtx, target: UpgradeTarget): R => upgradeWeapon(s, target),
-  upgradeArtifact: (s: S, _c: ActionCtx, target: UpgradeTarget): R => upgradeArtifact(s, target),
+  upgradePotion: (s: S, _c: ActionCtx, target: KitTarget): R => upgradePotion(s, target),
+  upgradeRucksack: (s: S, _c: ActionCtx, target: KitTarget): R => upgradeRucksack(s, target),
   addGemCell: (s: S, _c: ActionCtx, target: UpgradeTarget): R => addGemCell(s, target),
   /** Камень в ячейку: gemId null — вынуть; replace — в ячейке уже есть камень (он возвращается в инвентарь). */
   setGem: (s: S, _c: ActionCtx, target: UpgradeTarget, cell: number, gemId: string | null, replace: boolean): R => {
@@ -126,7 +123,7 @@ export const ACTIONS = {
   // Противника (startRun) и зерно боя (startFight) выбирает сервер — см. SERVER_SEEDED. Итог боя не присылается:
   // finishFight получает только ввод игрока и пересчитывает бой (core/fight.ts).
   startRun: (s: S, ctx: ActionCtx, charUid: string, length?: number | null): R => startRun(s, charUid, ctx.seed, length),
-  startFight: (s: S, ctx: ActionCtx): R => startFight(s, ctx.seed),
+  startFight: (s: S, ctx: ActionCtx): R => notePracticeFight(startFight(s, ctx.seed)),
   finishFight: (s: S, _c: ActionCtx, inputs: FightInputs): R => resolveFight(s, inputs ?? {})?.state ?? null,
   // из начатого боя серию не закрыть — только итогом боя (finishFight), иначе от поражения можно было бы уйти
   surrenderRun: (s: S): R => (s.arenaRun?.inBattle ? null : surrenderRun(s)?.state ?? null),
@@ -151,9 +148,27 @@ export const ACTIONS = {
  * «?» после типа — аргумент можно не передавать (undefined или null).
  */
 export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
-  tick: '',
+  onboardingBegin: '',
+  onboardingStartFight: '',
+  onboardingFinishFight: '',
+  onboardingContinue: '',
+  onboardingLootTake: 'i i?',
+  onboardingLootClose: '',
+  onboardingDrinkPotion: 's',
+  onboardingSetFocus: 'a',
+  onboardingEquip: 'i i',
+  onboardingSetTrigger: 'i o',
+  onboardingSkip: '',
+  onboardingHints: 'b',
+  onboardingSeenPanel: 's',
+  onboardingInspectItem: 's',
+  onboardingChooseBlueprint: 's',
+  onboardingPrepareAssembly: 's',
+  acknowledgeWelcome: '',
+  chooseStarter: 'b',
+  seePreparation: '',
   craft: 'o',
-  craftToTarget: 'o s',
+  craftToTarget: 'o s s?',
   unlockBlueprint: 's',
   disassembleItem: 's',
   disassembleMany: 'a',
@@ -166,10 +181,11 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   disassembleCharacter: 's',
   setTarget: 's a',
   setArtifactSettings: 's i o',
-  repairAll: 's',
   drinkPotion: 's s i?',
-  upgradePotion: 's s',
-  upgradeRucksack: 's',
+  drinkPotionAt: 's i',
+  putConsumable: 's i s',
+  takeConsumable: 's i',
+  moveConsumable: 's i i',
   equip: 's r s',
   unequip: 's r',
   moveEquipped: 's i i',
@@ -185,7 +201,8 @@ export const ACTION_ARGS: Record<keyof typeof ACTIONS, string> = {
   clearPreset: 's i',
   applyPreset: 's i',
   upgradeWeapon: 'o',
-  upgradeArtifact: 'o',
+  upgradePotion: 'o',
+  upgradeRucksack: 'o',
   addGemCell: 'o',
   setGem: 'o i s? b',
   startRun: 's i?',
@@ -247,12 +264,13 @@ export interface ActionCall {
  */
 export function applyAction(s: PlayerState, name: string, args: readonly unknown[], ctx: ActionCtx): PlayerState | null {
   if (!isAction(name)) return null;
+  if (isOnboardingBattleActive(s) && !Object.prototype.hasOwnProperty.call(onboardingActions, name)) return null;
   // аргументы приходят и напрямую, и через JSON (сервер): там undefined в массиве становится null —
   // необязательные аргументы действия обязаны понимать оба значения одинаково (см. тест «через JSON»)
   if (!argsValid(name, args)) return null;
   const fn = ACTIONS[name] as (s: PlayerState, ctx: ActionCtx, ...args: unknown[]) => PlayerState | null;
   try {
-    return withClock(ctx.now, () => fn(s, ctx, ...args));
+    return withClock(ctx.now, () => fn(initializePractice(s), ctx, ...args));
   } catch {
     return null;
   }

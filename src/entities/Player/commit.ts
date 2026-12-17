@@ -18,12 +18,14 @@ export function commitPlayer(
   record: IPlayerRecord,
   version: string,
   pvpExit?: ArenaRun,
+  inboxWrite?: nkruntime.StorageWriteRequest,
 ): ICommitResult {
   const pending = record.state.pvpPending
   const settle = pending && pending.id !== record.pvpDone ? pending : null
   const { record: next, write } = preparePublication(userId, settle ? { ...record, pvpDone: settle.id } : record)
   const writes = [playerWrite(userId, next, version)]
   if (write) writes.push(write)
+  if (inboxWrite) writes.push(inboxWrite)
   if (pvpExit) return { record: next, arena: penalizePvpExit(nk, logger, userId, username, pvpExit.opp?.player, writes) }
   nk.storageWrite(writes)
   if (!settle) return { record: next }

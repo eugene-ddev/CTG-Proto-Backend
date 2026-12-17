@@ -1,7 +1,7 @@
 // Типы данных прототипа. Имена и значения enum — как в C#-моделях клиента
 // (Core/Service/Network/Models), чтобы конфиги и формулы переносились один в один.
 
-/** CharacterBlockType: стата блока персонажа. */
+/** CharacterBlockType: характеристика блока персонажа. */
 export const STATS = ['Armor', 'Strength', 'Dexterity', 'Intelligence', 'Stamina', 'Luck'] as const;
 export type Stat = (typeof STATS)[number];
 
@@ -24,6 +24,9 @@ export type SlotType = 'Hand' | 'Artifact' | 'Pouch' | 'Rucksack';
 export type AbilityType = 'Attack' | 'ProjectileAttack' | 'ApplyEffect';
 
 /** BlockShape */
+export type CubeMaterial = 'leather' | 'copper' | 'glass' | 'steel' | 'wood' | 'gold' | 'fire' | 'poison' | 'ice' | 'magic';
+export type CubeType = CubeMaterial | Stat;
+
 export type BlockShape = 'cube' | 'triangle';
 
 export type Vec3 = [x: number, y: number, z: number];
@@ -38,12 +41,13 @@ export interface BlockGeometry {
    * эйлеры неоднозначны). Если задан, рендер берёт его, а не rot.
    */
   quat?: [number, number, number, number];
-  /** Цвет у предметов задаёт чертёж (дерево, металл, камень); у персонажа — стата при сборке. */
+  /** Цвет у предметов задаёт чертёж (дерево, металл, камень); у персонажа — характеристика при сборке. */
   color?: string;
-  /** Цвет задаёт выбранный вариант (жидкость зелья — цвет статы). */
+  /** Цвет задаёт выбранный вариант (жидкость зелья — цвет характеристики). */
   tinted?: boolean;
   /** Непрозрачность 0..1 — стекло флаконов 0.7. Прозрачный блок не закрывает грани соседей. */
   opacity?: number;
+  cubeMaterial?: CubeType;
   /** Равномерный масштаб, если блок меньше единичного (нож). */
   scale?: number;
 }
@@ -70,7 +74,7 @@ export interface CharacterBlueprint extends BlueprintBase {
   kind: 'character';
   /** CharacterCategory, 1–9: категория N ≈ 10·(N+1) кубов. */
   category: number;
-  /** Очков стат на весь чертёж (бэкенд): очков за куб = statsPoints / кубов. */
+  /** Очков характеристик на весь чертёж (бэкенд): очков за куб = statsPoints / кубов. */
   statsPoints: number;
   baseStats: Record<Stat, number>;
   slots: CharacterBlueprintSlot[];
@@ -83,6 +87,7 @@ export interface ItemBlueprint extends BlueprintBase {
   modelScale?: number;
   /** Модели оружия на ур. 2 и 3 (улучшенное, сияющее); blocks — ур. 1. Собираются в tools/models.py. */
   levelBlocks?: BlockGeometry[][];
+  craftLevel?: number;
 }
 
 /** Модель предмета для показа в слоте персонажа. */
@@ -101,12 +106,12 @@ export interface BlueprintVariant {
 }
 
 /**
- * Чертёж с выбором варианта при крафте: флакон зелья (стата) или камень (стихия).
+ * Чертёж с выбором варианта при крафте: флакон зелья (характеристика) или камень (стихия).
  * Каждый вариант — свой предмет. Позже выбор может потребовать отдельный ресурс цвета.
  */
 export interface VariantBlueprint extends BlueprintBase {
   kind: 'potion' | 'gem';
-  /** Что выбирается: «Стата», «Стихия». */
+  /** Что выбирается: «Характеристика», «Стихия». */
   variantLabel: string;
   variants: BlueprintVariant[];
   /** У флаконов: сколько кубов чинит. */
@@ -122,7 +127,7 @@ export interface Ability {
   staminaCost: number;
   manaCost: number;
   range: number;
-  /** Урон удара на 1-м уровне, без разброса (до скейлинга статой и уровнем). */
+  /** Урон удара на 1-м уровне, без разброса (до скейлинга характеристикой и уровнем). */
   damage: number;
   /** Ударов за одно использование (кинжал — 2); стамина и кулдаун — один раз. По умолчанию 1. */
   hits?: number;
@@ -195,17 +200,16 @@ export interface BagItem extends ItemBase {
   kind: 'bag';
   slot: 'Rucksack' | 'Pouch';
   capacity: number;
-  /** Подсумок сейчас не используется, но остаётся в данных. */
   unused: boolean;
 }
 
-/** Зелье восстановления: чинит разбитые блоки своей статы. */
+/** Зелье восстановления: чинит разбитые блоки своей характеристики. */
 export interface PotionItem extends ItemBase {
   kind: 'potion';
   restoreStat: Stat;
   restoreAmount: number;
   maxStack: number;
-  /** Цвет жидкости = цвет куба статы. */
+  /** Цвет жидкости = цвет куба характеристики. */
   tint: string;
 }
 
@@ -214,6 +218,8 @@ export interface ResourceItem extends ItemBase {
   kind: 'resource';
   /** Какой значок рисовать (у ресурсов нет чертежа). */
   icon: 'cube' | 'whetstone' | 'parchment' | 'jeweler' | 'alchemist' | 'leatherworker';
+  cubeType?: CubeType;
+  opacity?: number;
   tint: string;
   maxStack: number;
 }
@@ -259,8 +265,8 @@ export interface CombatConfig {
   /** Шариков в марбл-бэге (крит, уворот, распространение горения): шанс 10% → 1 из bagSize. */
   bagSize: number;
   /**
-   * Раскладка стат слоями спереди назад (этап 5): autoBuild — автосборка; bots — варианты для ботов
-   * (бот берёт один). Статы, которых нет в списке, — в глубину, в порядке STATS.
+   * Раскладка характеристик слоями спереди назад: autoBuild — порядок по умолчанию; bots — варианты для ботов
+   * (бот берёт один). Характеристики, которых нет в списке, — в глубину, в порядке STATS.
    */
   layout: { autoBuild: Stat[]; bots: Stat[][] };
   /** Уровни оружия (этап 8): максимум, цена в точильных камнях (до ур. 2, до ур. 3) и свойства уровней по предметам. */
@@ -269,17 +275,11 @@ export interface CombatConfig {
   /** Ячейки камней в оружии: максимум и предмет, который тратится на одну ячейку (ювелирный набор). */
   gemCells: { max: number; itemId: string };
   /** Встроенные зелья и рюкзак персонажа: один набор тратится на следующий уровень. */
-  characterUpgrades: {
-    alchemistKit: string;
-    leatherworkerKit: string;
-    potionLevels: Array<{ charges: number; restoreAmount: number; itemSuffix: 'Vial' | 'Flask' }>;
-    rucksackLevels: Array<{ capacity: number; itemId: string }>;
-  };
   /** Реген выносливости за ход: regenBase + regenShare × максимум (1 — вся восстанавливается каждый ход, 0.0.70). */
   stamina: { regenBase: number; regenShare: number };
   /** Параметры схем удара. */
   patterns: { precise: { armorIgnore: number }; pierce: { depth: number; bypass: number } };
-  /** Пороги стат: разбито больше share кубов статы — её функция отключается до конца боя. */
+  /** Пороги характеристик: разбито больше share кубов характеристики — её функция отключается до конца боя. */
   statThresholds: StatThresholdConfig;
 }
 
@@ -288,9 +288,9 @@ export interface CombatConfig {
  * Выносливость — реген стамины падает до staminaRegen, Сила — урон силового оружия ×strengthWeaponMultiplier.
  */
 export interface StatThresholdConfig {
-  /** Доля разбитых кубов статы, после которой (строго больше) стата отключается. */
+  /** Доля разбитых кубов характеристики, после которой (строго больше) характеристика отключается. */
   share: number;
-  /** Статы, у которых есть порог. */
+  /** Характеристики, у которых есть порог. */
   stats: Stat[];
   strengthWeaponMultiplier: number;
   staminaRegen: number;
@@ -309,7 +309,7 @@ export interface OpponentsConfig {
   artifactChance: number;
   /** Максимум артефактов у одного бота. */
   maxArtifacts: number;
-  /** Доля кубов [min, max]: main — стата оружия (Сила или Ловкость), остальное — по имени статы. */
+  /** Доля кубов [min, max]: main — характеристика оружия (Сила или Ловкость), остальное — по имени характеристики. */
   statShares: { main: [number, number] } & Partial<Record<Stat, [number, number]>>;
   /** Шанс заполнить встроенный рюкзак бота запасным оружием. */
   rucksackChance: number;

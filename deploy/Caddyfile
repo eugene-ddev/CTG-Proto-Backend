@@ -18,6 +18,8 @@
 			# index.html не кешируется — новая версия клиента подхватывается сразу; файлы сборки — с хешем в имени
 			header /index.html Cache-Control "no-cache"
 			header / Cache-Control "no-cache"
+			header /client-version.json Cache-Control "no-store"
+			header /backend-version.json Cache-Control "no-store"
 			file_server
 		}
 	}

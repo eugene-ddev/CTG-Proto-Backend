@@ -1,6 +1,8 @@
+import { normalizeState } from '@shared/core/state'
 import { protectedRpc } from '@lib/protectedRpc'
 import { GRPCErrorCode, makeErrorResponse } from '@lib/response'
-import { isSeriesLength, startPvp } from '@shared/core/arena'
+import { isSeriesLength, rankedArenaUnlocked, RANKED_BOT_WINS, startPvp } from '@shared/core/arena'
+import { retireTutorial } from '@shared/core/firstEntry'
 import { ensureProfile, readProfile } from '../../entities/Arena/profile'
 import { readSnapshots } from '../../entities/Arena/publish'
 import { readOrCreatePlayer, readPlayer } from '../../entities/Player/storage'
@@ -21,6 +23,11 @@ export const challengeRpc = protectedRpc('arena/challenge', (userId, payload, ct
   if (length !== undefined && !isSeriesLength(length)) {
     return makeErrorResponse('Series length must be 1, 3 or 5', GRPCErrorCode.INVALID_ARGUMENT)
   }
+  const stored = readOrCreatePlayer(nk, userId)
+  const current = retireTutorial(normalizeState(stored.record.state))
+  if (current.arenaRun?.mode !== 'players' && !rankedArenaUnlocked(current)) {
+    return makeErrorResponse(`Ranked arena requires ${RANKED_BOT_WINS} wins against bots`, GRPCErrorCode.FAILED_PRECONDITION)
+  }
   const rivalStored = readPlayer(nk, input.userId)
   const snapshot = readSnapshots(nk, [input.userId])[input.userId]
   const users = nk.usersGetId([input.userId])
@@ -28,7 +35,6 @@ export const challengeRpc = protectedRpc('arena/challenge', (userId, payload, ct
     return makeErrorResponse('Opponent not found', GRPCErrorCode.NOT_FOUND)
   }
 
-  const stored = readOrCreatePlayer(nk, userId)
   const seed = parseInt(nk.uuidv4().replace(/-/g, '').slice(0, 8), 16) >>> 0
   const rival = {
     userId: input.userId,
@@ -37,7 +43,7 @@ export const challengeRpc = protectedRpc('arena/challenge', (userId, payload, ct
     myRating: ensureProfile(nk, userId, ctx.username || '').rating,
     snapshot,
   }
-  const state = startPvp(stored.record.state, input.charUid, rival, seed, length)
+  const state = startPvp(current, input.charUid, rival, seed, length)
   if (!state) {
     logger.info(`[arena/challenge] Rejected user=${userId} opponent=${input.userId}`)
     return makeErrorResponse('Cannot challenge now', GRPCErrorCode.FAILED_PRECONDITION)

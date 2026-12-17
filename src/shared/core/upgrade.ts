@@ -1,14 +1,12 @@
 // Прокачка оружия (doc mechanics.md, «Уровень снаряжения»; battle-rework этап 8):
-// - 3 уровня; ур. 2 и 3 стоят точильных камней (combat.json → weaponLevels.cost) и дают свойства удара, а не урон;
-// - ячейки камней — отдельно: каждая стоит один ювелирный набор (combat.json → gemCells), максимум 3;
+// - 3 уровня; ур. 2 и 3 стоят по одному точильному камню (combat.json → weaponLevels.cost) и дают свойства удара, а не урон;
+// - ячейки камней — отдельно: каждая стоит один ювелирный набор (combat.json → gemCells), максимум 1;
 // - качается оружие в инвентаре и надетое; боец на арене (идёт серия) не качается — противник уже подобран под его оружие.
 // - камни вставляются в свободные ячейки и вынимаются обратно в инвентарь; эффект камня добавляется к удару оружия
 //   (itemOf в core/character.ts); два одинаковых камня в одно оружие не ставятся — эффект не складывается.
 // Чистые функции над PlayerState.
 import { COMBAT, getItem, hasItem, maxStackOf } from '../data/catalog';
-import { ARTIFACT_UPGRADE_COSTS, ARTIFACT_UPGRADE_RESOURCE, MAX_ARTIFACT_LEVEL } from '../data/artifacts';
-import { STATS, type Stat } from '../data/types';
-import { WHETSTONE_ID, addItem, itemCount, takeItems, type CharacterState, type PlayerState } from './state';
+import { WHETSTONE_ID, addItem, itemCount, takeItems, type PlayerState } from './state';
 
 /** Где находится предмет для улучшения. */
 export type UpgradeTarget = { kind: 'inv'; uid: string } | { kind: 'equip'; charUid: string; slot: number } | { kind: 'bag'; charUid: string; cell: number };
@@ -67,13 +65,12 @@ export function upgradeInfo(s: PlayerState, t: UpgradeTarget, expectedKind?: 'we
   if (!e || !hasItem(e.itemId)) return null;
   const level = weaponLevelOf(e);
   const kind = getItem(e.itemId).kind;
-  const isArtifact = kind === 'artifact';
-  const max = isArtifact ? MAX_ARTIFACT_LEVEL : MAX_WEAPON_LEVEL;
-  const cost = isArtifact ? ARTIFACT_UPGRADE_COSTS[level - 1] ?? Infinity : upgradeCost(level);
-  const resourceId = isArtifact ? ARTIFACT_UPGRADE_RESOURCE : WHETSTONE_ID;
+  const max = MAX_WEAPON_LEVEL;
+  const cost = upgradeCost(level);
+  const resourceId = WHETSTONE_ID;
   const have = itemCount(s, resourceId);
   let reason: UpgradeInfo['reason'];
-  if (expectedKind ? kind !== expectedKind : kind !== 'weapon' && !isArtifact) reason = 'notWeapon';
+  if (kind !== 'weapon' || expectedKind === 'artifact') reason = 'notWeapon';
   else if (level >= max) reason = 'max';
   else if (t.kind !== 'inv' && s.arenaRun?.charUid === t.charUid) reason = 'arena';
   return { level, cost, resourceId, have, ok: !reason && have >= cost, reason };
@@ -89,62 +86,48 @@ function upgradeLevel(s: PlayerState, t: UpgradeTarget, kind: 'weapon' | 'artifa
 }
 
 export const upgradeWeapon = (s: PlayerState, t: UpgradeTarget) => upgradeLevel(s, t, 'weapon');
-export const upgradeArtifact = (s: PlayerState, t: UpgradeTarget) => upgradeLevel(s, t, 'artifact');
+export type KitTarget = { kind: 'inv'; uid: string } | { kind: 'rucksack'; charUid: string } | { kind: 'consumable'; charUid: string; cell: number };
+type KitKind = 'potion' | 'bag';
+const rucksackTiers = ['pouch', 'rucksack', 'rucksackLarge', 'rucksackHuge'];
+const potionTiers = ['Vial', 'Flask', 'Bottle'];
 
-// ───────────── встроенные зелья и рюкзак ─────────────
-
-export interface CharacterUpgradeInfo {
-  level: number;
-  max: number;
-  cost: 1;
-  have: number;
-  ok: boolean;
-  reason?: 'max' | 'notCharacter';
+export function kitUpgradeInfo(s: PlayerState, target: KitTarget, kind: KitKind) {
+  if (target.kind !== 'inv' && target.kind !== 'rucksack' && target.kind !== 'consumable') return null;
+  const resourceId = kind === 'potion' ? 'alchemistKit' : 'leatherworkerKit';
+  const character = target.kind !== 'inv' ? s.characters.find((c) => c.uid === target.charUid) : undefined;
+  const entry = target.kind === 'inv' ? entryOf(s, target)
+    : target.kind === 'rucksack' ? character?.rucksack
+    : Number.isInteger(target.cell) && target.cell >= 0 ? character?.consumables[target.cell] : null;
+  if (!entry || !hasItem(entry.itemId)) return null;
+  const item = getItem(entry.itemId);
+  if (item.kind !== kind || (kind === 'bag' && target.kind === 'consumable') || (kind === 'potion' && target.kind === 'rucksack')) return null;
+  const tiers = item.kind === 'bag' ? rucksackTiers : potionTiers.map((tier) => `restore${item.restoreStat}${tier}`);
+  const index = tiers.indexOf(item.id);
+  if (index < 0 || !tiers[index + 1]) return null;
+  const itemId = tiers[index + 1];
+  const have = itemCount(s, resourceId);
+  const locked = !!character && s.arenaRun?.charUid === character.uid;
+  return { itemId, resourceId, have, locked, ok: have > 0 && !locked };
 }
 
-function patchCharacter(s: PlayerState, charUid: string, fn: (c: CharacterState) => CharacterState): PlayerState {
-  return { ...s, characters: s.characters.map((c) => c.uid === charUid ? fn(c) : c) };
-}
-
-export function potionUpgradeInfo(s: PlayerState, charUid: string, stat: Stat): CharacterUpgradeInfo | null {
-  if (!STATS.includes(stat)) return null;
-  const c = s.characters.find((x) => x.uid === charUid);
-  if (!c) return null;
-  const level = c.potions[stat].level;
-  const max = COMBAT.characterUpgrades.potionLevels.length;
-  const have = itemCount(s, COMBAT.characterUpgrades.alchemistKit);
-  const reason = level >= max ? 'max' as const : undefined;
-  return { level, max, cost: 1, have, ok: !reason && have >= 1, reason };
-}
-
-/** Улучшить одно зелье до следующего уровня и наполнить его. */
-export function upgradePotion(s: PlayerState, charUid: string, stat: Stat): PlayerState | null {
-  const info = potionUpgradeInfo(s, charUid, stat);
+function upgradeWithKit(s: PlayerState, target: KitTarget, kind: KitKind): PlayerState | null {
+  const info = kitUpgradeInfo(s, target, kind);
   if (!info?.ok) return null;
-  const paid = takeItems(s, COMBAT.characterUpgrades.alchemistKit, 1);
+  const paid = takeItems(s, info.resourceId, 1);
   if (!paid) return null;
-  const level = info.level + 1;
-  const charges = COMBAT.characterUpgrades.potionLevels[level - 1].charges;
-  return patchCharacter(paid, charUid, (c) => ({ ...c, potions: { ...c.potions, [stat]: { level, charges } } }));
+  if (target.kind === 'inv') return patchEntry(paid, target, (entry) => ({ ...entry, itemId: info.itemId }));
+  return {
+    ...paid, characters: paid.characters.map((c) => {
+      if (c.uid !== target.charUid) return c;
+      return target.kind === 'rucksack'
+        ? { ...c, rucksack: c.rucksack && { ...c.rucksack, itemId: info.itemId } }
+        : { ...c, consumables: c.consumables.map((entry, cell) => entry && cell === target.cell ? { ...entry, itemId: info.itemId } : entry) };
+    }),
+  };
 }
 
-export function rucksackUpgradeInfo(s: PlayerState, charUid: string): CharacterUpgradeInfo | null {
-  const c = s.characters.find((x) => x.uid === charUid);
-  if (!c) return null;
-  const level = c.rucksackLevel;
-  const max = COMBAT.characterUpgrades.rucksackLevels.length;
-  const have = itemCount(s, COMBAT.characterUpgrades.leatherworkerKit);
-  const reason = level >= max ? 'max' as const : undefined;
-  return { level, max, cost: 1, have, ok: !reason && have >= 1, reason };
-}
-
-/** Увеличить постоянный рюкзак на следующий уровень, содержимое сохраняется. */
-export function upgradeRucksack(s: PlayerState, charUid: string): PlayerState | null {
-  const info = rucksackUpgradeInfo(s, charUid);
-  if (!info?.ok) return null;
-  const paid = takeItems(s, COMBAT.characterUpgrades.leatherworkerKit, 1);
-  return paid ? patchCharacter(paid, charUid, (c) => ({ ...c, rucksackLevel: info.level + 1 })) : null;
-}
+export const upgradePotion = (s: PlayerState, target: KitTarget) => upgradeWithKit(s, target, 'potion');
+export const upgradeRucksack = (s: PlayerState, target: KitTarget) => upgradeWithKit(s, target, 'bag');
 
 // ───────────── ячейки камней (ювелирный набор) ─────────────
 

@@ -20,7 +20,7 @@ export const BLOCK_DURABILITY = COMBAT.blockDurability;
 export const CRIT_MULTIPLIER = 2;
 /** Базовый реген стамины (без доли от максимума) — combat.json → stamina.regenBase. */
 export const STAMINA_REGEN = 2;
-/** Пороги стат (config/combat.json → statThresholds, battle-rework этап 2). */
+/** Пороги характеристик (config/combat.json → statThresholds, battle-rework этап 2). */
 export const THRESHOLDS = COMBAT.statThresholds;
 /** Порядок по умолчанию, в котором бьются блоки противника (InitialTargetBlocksDistribution). */
 export const DEFAULT_TARGET: Stat[] = ['Armor', 'Strength', 'Dexterity', 'Stamina', 'Intelligence', 'Luck'];
@@ -70,7 +70,7 @@ export interface ActiveEffect {
   durabilityBefore?: { maxHp: number; hpReduction: number };
 }
 
-/** Какую долю очка статы куб сейчас не даёт: 1 — разбит, 1 − statMultiplier — отравлен, 0 — цел. */
+/** Какую долю очка характеристики куб сейчас не даёт: 1 — разбит, 1 − statMultiplier — отравлен, 0 — цел. */
 function statLoss(f: Fighter, index: number): number {
   if (!f.blocks[index].alive) return 1;
   let loss = 0;
@@ -89,16 +89,16 @@ export interface Fighter {
   /** Визуальный скин, не участвует в расчёте боя. */
   skinId?: string;
   blocks: BattleBlock[];
-  /** Боевые статы: стартуют со статов персонажа, −1 за каждый разбитый куб (Stats.AdjustStats). */
+  /** Боевые характеристики: стартуют со характеристик персонажа, −1 за каждый разбитый куб (Stats.AdjustStats). */
   stats: Record<'Armor' | 'Strength' | 'Dexterity' | 'Luck', number>;
-  /** Статы урона на входе в бой — от них скейлинг и штраф за потерянные очки (AbilitiesUtility: baseStat). */
+  /** Характеристики урона на входе в бой — от них скейлинг и штраф за потерянные очки (AbilitiesUtility: baseStat). */
   entryStats: Record<'Strength' | 'Dexterity', number>;
   maxStamina: number;
   stamina: number;
   maxMana: number;
   mana: number;
   slots: BattleSlot[];
-  /** Порядок стат, в котором этот боец бьёт блоки противника. */
+  /** Порядок характеристик, в котором этот боец бьёт блоки противника. */
   target: Stat[];
   effects: ActiveEffect[];
   /**
@@ -109,12 +109,12 @@ export interface Fighter {
   /** Столбик каждого блока и индекс куба по координатам «x,y,z» — для схем удара. */
   colOf: number[];
   blockAt: Map<string, number>;
-  /** Кубов каждой статы в чертеже бойца и сколько из них разбито (с учётом разбитых до боя). */
+  /** Кубов каждой характеристики в чертеже бойца и сколько из них разбито (с учётом разбитых до боя). */
   cubeTotals: Record<Stat, number>;
   cubeBroken: Record<Stat, number>;
-  /** Сколько очка статы уже снято за каждый куб (разбит — 1, отравлен — доля). */
+  /** Сколько очка характеристики уже снято за каждый куб (разбит — 1, отравлен — доля). */
   statLost: number[];
-  /** Статы, отключённые порогом (в порядке отключения). */
+  /** Характеристики, отключённые порогом (в порядке отключения). */
   disabled: Stat[];
   /** Марбл-бэги бойца: крит и оглушение (его удары), уворот (удары по нему). */
   bags: Record<'crit' | 'dodge' | 'stun', MarbleBag>;
@@ -240,8 +240,8 @@ export function createFighter(side: Side, input: FighterInput): Fighter {
     cubeTotals,
     cubeBroken,
     statLost: blocks.map((blk) => (blk.alive ? 0 : 1)),
-    // разбитые до боя кубы тоже считаются: вышел покалеченным — стата может быть отключена с первого хода;
-    // стата без единого куба в сборке отключена с самого начала — иначе силовое оружие без кубов Силы било бы без штрафа
+    // разбитые до боя кубы тоже считаются: вышел покалеченным — характеристика может быть отключена с первого хода;
+    // характеристика без единого куба в сборке отключена с самого начала — иначе силовое оружие без кубов Силы било бы без штрафа
     disabled: THRESHOLDS.stats.filter((s) => cubeTotals[s] === 0 || overThreshold(cubeBroken[s], cubeTotals[s])),
     bags: { crit: createBag(COMBAT.bagSize), dodge: createBag(COMBAT.bagSize), stun: createBag(COMBAT.bagSize) },
     stunned: false,
@@ -250,7 +250,7 @@ export function createFighter(side: Side, input: FighterInput): Fighter {
   };
 }
 
-/** Все 6 стат без повторов: заданный порядок, недостающие — по умолчанию (TargetBlocksDistributionUtility.Normalize). */
+/** Все 6 характеристик без повторов: заданный порядок, недостающие — по умолчанию (TargetBlocksDistributionUtility.Normalize). */
 export function normalizeTarget(source?: readonly Stat[]): Stat[] {
   const out: Stat[] = [];
   for (const s of source ?? []) if (DEFAULT_TARGET.includes(s) && !out.includes(s)) out.push(s);
@@ -274,12 +274,12 @@ export function createBattle(seed: number, player: FighterInput, enemy: FighterI
 const other = (b: BattleState, f: Fighter) => (f.side === 'player' ? b.enemy : b.player);
 const fighter = (b: BattleState, side: Side) => (side === 'player' ? b.player : b.enemy);
 
-// ───────────── статы ─────────────
+// ───────────── характеристики ─────────────
 
-/** Отключена ли стата порогом. */
+/** Отключена ли характеристика порогом. */
 export const isDisabled = (f: Pick<Fighter, 'disabled'>, stat: Stat) => f.disabled.includes(stat);
 
-/** Есть ли у бойца хотя бы один живой куб статы. */
+/** Есть ли у бойца хотя бы один живой куб характеристики. */
 export const hasAliveCube = (f: Pick<Fighter, 'cubeTotals' | 'cubeBroken'>, stat: Stat) => f.cubeTotals[stat] - f.cubeBroken[stat] > 0;
 
 /** Крит — только при живом кубе Силы, уворот — Ловкости; без них шанс 0 и мешок не тянется. */
@@ -289,8 +289,8 @@ export const dodgeOf = (f: Fighter) => (isDisabled(f, 'Dexterity') || !hasAliveC
 const overThreshold = (broken: number, total: number) => total > 0 && broken > THRESHOLDS.share * total;
 
 /**
- * Сколько ещё кубов статы разбить, чтобы она отключилась: 0 — уже отключена;
- * null — у статы нет порога или у бойца нет её кубов (такая стата отключена с начала боя).
+ * Сколько ещё кубов характеристики разбить, чтобы она отключилась: 0 — уже отключена;
+ * null — у характеристики нет порога или у бойца нет её кубов (такая характеристика отключена с начала боя).
  */
 export function cubesToDisable(f: Pick<Fighter, 'cubeTotals' | 'cubeBroken' | 'disabled'>, stat: Stat): number | null {
   const total = f.cubeTotals[stat];
@@ -308,7 +308,7 @@ export const staminaRegenFor = (maxStamina: number) => COMBAT.stamina.regenBase 
 export const staminaRegenOf = (f: Pick<Fighter, 'maxStamina' | 'disabled'>) =>
   isDisabled(f, 'Stamina') ? THRESHOLDS.staminaRegen : staminaRegenFor(f.maxStamina);
 
-/** После разбитого куба: стата перешла порог — отключить (одно событие на стату за бой). */
+/** После разбитого куба: характеристика перешла порог — отключить (одно событие на характеристику за бой). */
 function checkThreshold(b: BattleState, f: Fighter, stat: Stat) {
   if (isDisabled(f, stat) || !THRESHOLDS.stats.includes(stat)) return;
   if (!overThreshold(f.cubeBroken[stat], f.cubeTotals[stat])) return;
@@ -320,7 +320,7 @@ function checkThreshold(b: BattleState, f: Fighter, stat: Stat) {
 const roll = (b: BattleState, chance: number, f: Fighter, bag: keyof Fighter['bags']) => drawBag(f.bags[bag], chance, b.rng);
 
 /**
- * Привести стату к состоянию куба: разбитый снимает 1 очко своей статы, отравленный — долю (statMultiplier),
+ * Привести характеристику к состоянию куба: разбитый снимает 1 очко своей характеристики, отравленный — долю (statMultiplier),
  * после окончания яда доля возвращается. Макс. стамина/мана — так же,
  * текущая — не выше максимума.
  */
@@ -607,15 +607,15 @@ function advanceEffects(b: BattleState, f: Fighter) {
 
 // ───────────── способности ─────────────
 
-/** Главная цель раскопки: первая стата приоритета, у которой у цели есть живые кубы. */
+/** Главная цель раскопки: первая характеристика приоритета, у которой у цели есть живые кубы. */
 export function digGoal(order: readonly Stat[], target: Pick<Fighter, 'blocks'>, alive: (i: number) => boolean = (i) => target.blocks[i].alive): Stat | null {
   return order.find((s) => target.blocks.some((x) => x.stat === s && alive(x.index))) ?? null;
 }
 
 /**
- * Куб, по которому придёт удар. Копьё может миновать несколько живых кубов до целевой статы.
- * 1. Главная цель — первая стата приоритета, у которой есть живые кубы.
- * 2. Столбик, где до ближайшего куба этой статы меньше всего живых кубов спереди.
+ * Куб, по которому придёт удар. Копьё может миновать несколько живых кубов до целевой характеристики.
+ * 1. Главная цель — первая характеристика приоритета, у которой есть живые кубы.
+ * 2. Столбик, где до ближайшего куба этой характеристики меньше всего живых кубов спереди.
  * 3. Ничья — столбик, чей передний куб выше в приоритете; дальше — порядок столбиков (X, затем Y).
  */
 export function digTarget(order: readonly Stat[], target: Pick<Fighter, 'blocks' | 'columns'>, alive: (i: number) => boolean = (i) => target.blocks[i].alive, bypass = 0): number | null {
@@ -664,8 +664,8 @@ export function digPreview(order: readonly Stat[], target: Fighter, n: number, p
 }
 
 /**
- * Множитель урона слота от статы: скейлинг по стате на входе в бой и уровню предмета,
- * штраф −2.5% за каждое очко, потерянное с начала боя (пол 30%). Без скалирующей статы (кулак) — только уровень.
+ * Множитель урона слота от характеристики: скейлинг по характеристике на входе в бой и уровню предмета,
+ * штраф −2.5% за каждое очко, потерянное с начала боя (пол 30%). Без скалирующей характеристики (кулак) — только уровень.
  */
 function slotMultiplier(f: Fighter, slot: BattleSlot): number {
   const s = slot.item?.scalingStat;
@@ -676,7 +676,7 @@ function slotMultiplier(f: Fighter, slot: BattleSlot): number {
   return damageScaling(f.entryStats[s], level) * damageCondition(f.entryStats[s], f.stats[s]) * disabled;
 }
 
-/** Урон удара слота при текущих статах — без крита, брони и приоритета (для подсказок). */
+/** Урон удара слота при текущих характеристиках — без крита, брони и приоритета (для подсказок). */
 export function slotDamageValue(f: Fighter, slot: BattleSlot): number {
   const a = slot.ability;
   if (!a || a.type === 'ApplyEffect') return 0;
