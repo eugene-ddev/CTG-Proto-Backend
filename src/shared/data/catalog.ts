@@ -9,6 +9,7 @@ import arenaJson from './config/arena.json';
 import { CUBES, essenceCube } from './cubes';
 import { weaponLevelName } from './weaponLooks';
 import { ARTIFACT_BLUEPRINTS, ARTIFACT_ITEMS, ARTIFACT_MANA_COST } from './artifacts';
+import { GORILLA_BLUEPRINT } from './gorilla';
 import type { Ability, ArtifactSettings, BlockGeometry, Blueprint, BlueprintKind, EffectDef, EffectId, EquipmentItem, Item, ItemBlueprint, ItemModel, OpponentsConfig, StartConfig, CombatConfig, ArenaConfig, WeaponPerk } from './types';
 
 // Конфиги генерирует tools/build-config.py из выгрузки Unity.
@@ -39,7 +40,7 @@ function materialize(bp: Blueprint): Blueprint[] {
   })];
 }
 
-export const BLUEPRINTS: Blueprint[] = [...(blueprintsJson as Blueprint[]).flatMap(materialize), ...ARTIFACT_BLUEPRINTS];
+export const BLUEPRINTS: Blueprint[] = [...(blueprintsJson as Blueprint[]).flatMap(materialize), GORILLA_BLUEPRINT, ...ARTIFACT_BLUEPRINTS];
 const weaponBlueprints = new Map(BLUEPRINTS.flatMap((bp) => bp.kind === 'weapon' && bp.craftLevel ? [[`${bp.itemId}:${bp.craftLevel}`, bp] as const] : []));
 // ресурсы — отдельный конфиг, build-config.py его не трогает
 const catalogItems = (itemsJson as Item[]).map(item => {
@@ -133,7 +134,7 @@ export interface BlueprintGroup {
 }
 
 const progressionGroups: BlueprintGroup[] = [
-  { id: 'characters', title: 'Персонажи', blueprints: ['bp-waran', 'bp-lobster'].map(getBlueprint) },
+  { id: 'characters', title: 'Персонажи', blueprints: ['bp-waran', 'bp-lobster', GORILLA_BLUEPRINT.id].map(getBlueprint) },
   { id: 'bags', title: 'Рюкзаки', blueprints: ['bp-pouch', 'bp-rucksack', 'bp-rucksack-large', 'bp-rucksack-huge'].map(getBlueprint) },
   { id: 'potions', title: 'Зелья', blueprints: ['bp-potion-vial', 'bp-potion-flask', 'bp-potion-bottle'].map(getBlueprint) },
   ...BLUEPRINTS.flatMap((base) => base.kind === 'weapon' && base.levelBlocks ? [{
